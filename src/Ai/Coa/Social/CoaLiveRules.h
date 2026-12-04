@@ -35,6 +35,20 @@ enum Channel : uint8_t
     CH_PARTY = 10,
 };
 
+// The channel a line is said on: the situation's, unless the caller asks another (whisper first, then party, then
+// /say). 3.4.1: React set the situation's channel AFTER these options, so the bank's answer to a party or /say line
+// (a "wh_" situation) went out as a whisper since 13/11.
+inline uint8_t SaidOn(uint8_t situation, bool sayNear, bool sayParty, bool sayWhisper)
+{
+    if (sayWhisper)
+        return CH_WHISPER;
+    if (sayParty)
+        return CH_PARTY;
+    if (sayNear)
+        return CH_NEAR;
+    return situation;
+}
+
 // The soul of a bot (contract ACCROCHES-LLM-3.0); none: every weight is 10.
 enum Archetype : uint8_t
 {
@@ -402,6 +416,205 @@ inline std::string Classify(std::string const& normalized, std::vector<Intent> c
     return "fallback";
 }
 
+// A bot's " Bot" surname is not the question "are you a bot?" (3.4.1: "hi Rowan Bot, how are you?" got the bank's
+// "bot" lines). In a normalized line, " <word> bot " where isBotFirst(word) (a bot of that first name and that
+// surname is online) becomes " <word> ": "Rowan Bot are you a bot?" still asks. isBotFirst gets the lower case word.
+inline std::string DropBotSurnames(std::string const& normalized, std::function<bool(std::string const&)> const& isBotFirst)
+{
+    std::string out = normalized;
+    for (size_t at = out.find(" bot "); at != std::string::npos; at = out.find(" bot ", at + 1))
+    {
+        if (at == 0)
+            continue;  // "bot" first: no word before it
+        size_t const start = out.rfind(' ', at - 1);
+        if (start == std::string::npos)
+            continue;
+        std::string const word = out.substr(start + 1, at - start - 1);
+        if (!word.empty() && isBotFirst(word))
+            out.erase(at, 4);  // " bot": the space after it stays
+    }
+    return out;
+}
+
+// A line that asks to group, in either language and whatever the bot's locale ("tu veux grouper avec nous ?",
+// "on groupe ?", "invite-moi", "wanna group up"): the bank's keywords are whole words ("groupe" is not "grouper"), and
+// those of one locale only. The user's test of 29/11: the model promised a group the bot never sent.
+inline bool AsksGroup(std::string const& normalized)
+{
+    // Forms of a request only: "je suis groupé", "en groupe avec mes potes", "mon groupe de raid est nul" ask nothing.
+    static char const* const ask[] = {" grouper ", " groupe avec moi ", " groupe avec nous ", " on groupe ",
+                                      " tu groupes ", " tu groupe ", " groupons ", " invite moi ", " inv moi ",
+                                      " tu m invites ", " tu m invite ", " tu m inv ", " m inviter ",
+                                      " tu viens avec moi ", " tu viens avec nous ", " viens avec moi ",
+                                      " viens avec nous ", " rejoins moi ", " rejoins nous ", " tu nous rejoins ",
+                                      " tu me rejoins ", " faire équipe ", " faire equipe ", " on fait équipe ",
+                                      " on fait equipe ", " group up ", " wanna group ", " want to group ",
+                                      " want group ", " join me ", " join us ", " inv me ", " invite me ",
+                                      " come with me ", " come with us ", " can u inv ", " can you inv ",
+                                      " can you invite ", " can u invite ", " inv pls ", " inv plz ", " inv please ",
+                                      " invite pls ", " invite please ", " can i join ", " mind if i join ",
+                                      " lets group ", " let s group ", " party up ", " need a group ", " group pls ",
+                                      " grp pls ", " want a group ", " join you ", " join u ", " lfg ", " lfm ",
+                                      " tu peux m inviter ", " inv stp ", " invite stp ", " je peux venir ",
+                                      " je peux te rejoindre ", " je peux vous rejoindre ", " faire un donjon ",
+                                      " do a dungeon ", " run a dungeon "};
+    // A short line that is only the ask: "inv", "invite ?", "group?", "grp", "groupe ?".
+    static char const* const alone[] = {" inv ", " invite ", " group ", " grp ", " groupe ", " party "};
+    // A refusal that holds one of the forms ("je veux pas grouper", "don't invite me").
+    static char const* const no[] = {" je veux pas grouper ", " j veux pas grouper ", " je ne veux pas grouper ",
+                                     " pas besoin de grouper ", " m invite pas ", " m inv pas ", " ne m invite ",
+                                     " pas m inviter ", " don t want to group ", " dont want to group ",
+                                     " don t invite ", " dont invite ", " do not invite ", " not grouping "};
+    for (char const* word : no)
+        if (normalized.find(word) != std::string::npos)
+            return false;
+    for (char const* word : ask)
+        if (normalized.find(word) != std::string::npos)
+            return true;
+    for (char const* word : alone)
+        if (normalized == word)
+            return true;
+    return false;
+}
+
+// A line about guilds that asks something done: the player offers their guild ("join my guild", "tu veux rejoindre
+// ma guilde", "je recrute") or asks into the bot's ("invite me to your guild", "tu peux m'inviter dans ta guilde",
+// "are you recruiting?"). "your guild is cool?" or "is your guild a good place?" ask nothing: a talk line (29/11).
+inline bool AsksGuild(std::string const& normalized)
+{
+    static char const* const ask[] = {
+        " join my guild ", " join our guild ", " in my guild ", " in our guild ", " to my guild ", " my guild is recruiting ",
+        " recruiting ", " recruit ", " looking for a guild ", " lf guild ", " lfguild ", " need a guild ",
+        " want a guild ", " looking for guild ", " invite me to your guild ", " inv me to your guild ",
+        " invite me in your guild ", " can i join your guild ", " join your guild ", " ginv ", " guild invite ",
+        " guild inv ", " rejoindre ma guilde ", " rejoins ma guilde ", " dans ma guilde ", " dans notre guilde ",
+        " rejoindre notre guilde ", " je recrute ", " on recrute ", " recrute ", " recrutes ", " recrutez ",
+        " recrutement ", " cherches une guilde ", " cherche une guilde ", " sans guilde ", " m inviter dans ta guilde ",
+        " invite moi dans ta guilde ", " inv moi dans ta guilde ", " m invites dans ta guilde ",
+        " m invite dans ta guilde ", " rejoindre ta guilde ", " entrer dans ta guilde ", " rentrer dans ta guilde "};
+    for (char const* word : ask)
+        if (normalized.find(word) != std::string::npos)
+            return true;
+    return false;
+}
+
+// A line about buying or selling: a trade word, or a "how much" / "combien" about a price. "and you have how much
+// ilevel?" or "combien de temps tu joues ?" ask about the bot, a talk line for IA MIND+ (29/11: the bank's "maybe, what
+// do you need" to an item level question).
+inline bool AsksTrade(std::string const& normalized)
+{
+    static char const* const trade[] = {" wts ", " wtb ", " buy ", " sell ", " selling ", " buying ", " price ",
+                                        " cost ", " costs ", " for sale ", " vds ", " ach ", " vends ", " vendre ",
+                                        " achète ", " achete ", " acheter ", " prix ", " coute ", " coûte ",
+                                        " à vendre ", " a vendre "};
+    for (char const* word : trade)
+        if (normalized.find(word) != std::string::npos)
+            return true;
+    if (normalized.find(" how much ") == std::string::npos && normalized.find(" combien ") == std::string::npos)
+        return false;
+    // "how much" about the bot or its gear, not a price.
+    static char const* const about[] = {
+        " ilevel ", " ilvl ", " ilv ", " item level ", " level ", " lvl ", " lv ", " gs ", " gearscore ", " hp ",
+        " health ", " dps ", " mana ", " armor ", " crit ", " haste ", " xp ", " exp ", " played ", " time ", " old ",
+        " years ", " you have ", " u have ", " do you have ", " have you ", " ans ", " niveau ", " lvl ", " vie ",
+        " temps ", " tu as ", " t as ", " vous avez ", " tu fais ", " t fais ", " de dps ", " d heures ", " heures ",
+        " hours ", " kills ", " morts ", " deaths "};
+    for (char const* word : about)
+        if (normalized.find(word) != std::string::npos)
+            return false;
+    return true;
+}
+
+// Keywords, but a "group" or "guild" intent only on a request form (AsksGroup, AsksGuild): the bank's words
+// ("group", "dungeon", "guild") also catch "my group sucks" or "your guild is cool?", which go to the talk.
+inline std::string ClassifyAsked(std::string const& normalized, std::vector<Intent> const& intents, bool asksGroup,
+                                 bool asksGuild)
+{
+    for (Intent const& intent : intents)
+    {
+        if ((intent.intent == "group" && !asksGroup) || (intent.intent == "guild" && !asksGuild) ||
+            (intent.intent == "trade" && !AsksTrade(normalized)))
+            continue;
+        for (std::string const& k : intent.keywords)
+            if (normalized.find(k) != std::string::npos)
+                return intent.intent;
+    }
+    return "fallback";
+}
+
+// The intent of a line: the line's language first, the other language when it finds nothing, and a request to group
+// whatever the keywords said after the bot and guild intents. "group" and "guild" only on a request form, in both
+// languages (29/11: "your guild is cool?" was taken for a recruiting offer).
+// A question is never "fine", the player's own answer ("good", "yes, all good"): 3.4.1, "anyone know a good spot to
+// level around here?" got "nice" / "awesome" from three bots (question: the line holds a '?').
+inline std::string LineIntentOf(std::string const& normalized, std::vector<Intent> const& own,
+                                std::vector<Intent> const& other, bool question = false)
+{
+    bool const asks = AsksGroup(normalized);
+    bool const guild = AsksGuild(normalized);
+    std::string intent = ClassifyAsked(normalized, own, asks, guild);
+    if (intent == "fallback")
+        intent = ClassifyAsked(normalized, other, asks, guild);
+    if (question && intent == "fine")
+        intent = "fallback";
+    if (intent != "bot" && intent != "guild" && asks)
+        return "group";
+    return intent;
+}
+
+// The answer to a request to group, with its reason (29/11: "tu veux grouper ?" got "not now, sorry" twice, no
+// reason given). Never a draw: only a hard reason refuses. The player already in a group with room, and the bot that
+// would accept the invite (PlayerbotSecurity: PLAYERBOT_SECURITY_INVITE): "invite me", the player invites.
+// wh_group_yes (the bot invites), wh_group_invite_me, wh_group_no_busy (the bot in a group, an instance, a fight),
+// wh_group_no_level (more than 5 levels apart), wh_group_no_full. Without lines in the bank: wh_group_no.
+inline char const* GroupAnswer(bool botGrouped, bool instance, bool combat, int32_t levelGap, bool playerGrouped,
+                               bool playerGroupFull, bool botAcceptsInvite)
+{
+    if (botGrouped || instance || combat)
+        return "wh_group_no_busy";
+    if (levelGap > 5 || levelGap < -5)
+        return "wh_group_no_level";
+    if (!playerGrouped)
+        return "wh_group_yes";
+    if (playerGroupFull)
+        return "wh_group_no_full";
+    return botAcceptsInvite ? "wh_group_invite_me" : "wh_group_no";
+}
+
+// The language of a player's line, for the bank's answer: French (2) or English (0) by its common words and accents,
+// else `fallback` (the bot's locale). A French player with an enUS client gets French lines (29/11: "salut, tu fais
+// quoi de beau ?" got "killing stuff, the usual"). Words in both languages ("on", "me", "a") count for neither.
+// normalized: NormalizeWhisper.
+inline uint8_t LineLocaleOf(std::string const& normalized, uint8_t fallback)
+{
+    static char const* const fr[] = {
+        " je ", " j ", " tu ", " il ", " elle ", " nous ", " vous ", " est ", " es ", " suis ", " sont ",
+        " pas ", " ne ", " ça ", " ca ", " quoi ", " qui ", " que ", " qu ", " le ", " les ", " une ", " des ",
+        " du ", " de ", " et ", " avec ", " pour ", " dans ", " sur ", " mais ", " où ", " oui ", " non ",
+        " bonjour ", " salut ", " merci ", " moi ", " toi ", " fais ", " fait ", " veux ", " peux ", " bien ",
+        " beau ", " coucou ", " stp ", " svp ", " groupe ", " donjon ", " cc ", " slt ", " bjr ", " mdr "};
+    static char const* const en[] = {
+        " the ", " you ", " your ", " is ", " are ", " am ", " not ", " what ", " who ", " with ", " for ",
+        " my ", " it ", " to ", " and ", " do ", " does ", " doing ", " how ", " hi ", " hello ", " hey ",
+        " thanks ", " thx ", " yes ", " no ", " can ", " want ", " wanna ", " lets ", " let ", " group ",
+        " dungeon ", " i ", " im ", " where ", " why ", " up ", " sup ", " ty ", " lol "};
+    int score = 0;
+    for (char const* w : fr)
+        if (normalized.find(w) != std::string::npos)
+            ++score;
+    for (char const* w : en)
+        if (normalized.find(w) != std::string::npos)
+            --score;
+    static char const* const accents[] = {"é", "è", "ê", "à", "ç", "ù", "û", "ô", "î"};
+    for (char const* a : accents)
+        if (normalized.find(a) != std::string::npos)
+        {
+            ++score;
+            break;
+        }
+    return score > 0 ? uint8_t(2) : score < 0 ? uint8_t(0) : fallback;
+}
+
 // A whisper that asks the price ("how much?", "price?", "combien ?"): a question, never a yes.
 // normalized: NormalizeWhisper.
 inline bool AsksPrice(std::string const& normalized)
@@ -569,6 +782,30 @@ struct Thread
         return n;
     }
 };
+
+// The speaker of a step as the bank gives it: 1, 2 or 3 (0 or more read as the nearest).
+constexpr uint8_t THREAD_SPEAKERS_MAX = 3;
+inline uint8_t ThreadSpeaker(uint32_t raw)
+{
+    return uint8_t(std::min<uint32_t>(std::max<uint32_t>(raw, 1), THREAD_SPEAKERS_MAX));
+}
+
+// The bot of the cast that says a step (an index of the cast, never out of it; the cast is never empty).
+inline size_t CastIndex(uint8_t speaker, size_t cast)
+{
+    return std::min<size_t>(std::max<size_t>(speaker, 1), cast) - 1;
+}
+
+// The bot answered by the step's speaker (%player): the first bot, or the second when the first speaks; -1 when the
+// cast has a single bot (a conversation of one speaker: no %player, a step that names it drops the conversation).
+// 3.1.3 to 3.4: 11 one-speaker conversations of the night bank read the cast's second bot past its end, and the
+// world crashed in Values on its name.
+inline int AnsweredIndex(size_t speakerIndex, size_t cast)
+{
+    if (cast < 2)
+        return -1;
+    return speakerIndex == 0 ? 1 : 0;
+}
 
 struct Bank
 {

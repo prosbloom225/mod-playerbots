@@ -5,8 +5,14 @@
  */
 
 #include "PlayerbotFactory.h"
+
+#include "CoaProfessionRules.h"
+#include "CoaProfessions.h"
 #include "Ai/Coa/Combat/Mount/CoaMountRule.h"
 #include "CoaFishingGear.h"
+#include "Bag.h"
+#include "CoaGearExpansionRules.h"
+#include "CoaProfessionToolRules.h"
 #include "CoaWorldItemOrigin.h"
 #include "CoaStarterWeapon.h"
 #include "Ai/Coa/Combat/Gear/CoaGearPvp.h"
@@ -26,6 +32,7 @@
 #include "CoaReborn.h"
 #include "CoaRebornGuideRules.h"
 #include "CoaRefreshRules.h"
+#include "CoaItemTrail.h"
 #include "CoaEconomyConf.h"
 #include "CoaEconomyRules.h"
 #if __has_include("CoaMaterials.h")
@@ -2334,6 +2341,11 @@ public:
     bool Visit(Item* item) override
     {
         uint32 id = item->GetTemplate()->ItemId;
+        // CoA 3.4: a green, rare or epic piece bound when equipped, not bound yet, stays (worth gold at the house; a
+        // green one goes to a vendor only when the bags are full).
+        if (CoaEconomyRules::RefreshKeepsBoe(item->GetTemplate()->Bonding == BIND_WHEN_EQUIPPED, item->IsSoulBound(),
+                                             item->GetTemplate()->Quality))
+            return true;
         if (stock && CoaEconomyRules::RefreshKeepsStock(true, stock->count(id) != 0, kept[id], item->GetCount(),
                                                         item->GetTemplate()->GetMaxStackSize(), stacks))
         {
@@ -2346,6 +2358,7 @@ public:
             return true;
         }
 
+        CoaEconomy::ItemTrail::Note(bot, item, CoaItemTrailRules::Step::Destroyed);
         bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
         return true;
     }
@@ -2486,6 +2499,9 @@ void PlayerbotFactory::AddItemStats(uint32 mod, uint8& sp, uint8& ap, uint8& tan
 
 bool PlayerbotFactory::CanEquipWeapon(ItemTemplate const* proto)
 {
+    // CoA 3.3.1: a profession tool (Skinning Knife, Mining Pick) is never a bot's weapon.
+    if (CoaProfessionToolRules::IsTool(proto->Class, proto->SubClass, proto->Quality, proto->TotemCategory))
+        return false;
     if (proto->SubClass == ITEM_SUBCLASS_WEAPON_WAND && CoaSpecNeedsShootingWeapon(bot))
         return false;
 
@@ -2776,6 +2792,7 @@ bool StarterMainHand(uint32 itemId)
 {
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
     return proto && proto->Class == ITEM_CLASS_WEAPON && proto->SubClass != ITEM_SUBCLASS_WEAPON_FISHING_POLE &&
+           !CoaProfessionToolRules::IsTool(proto->Class, proto->SubClass, proto->Quality, proto->TotemCategory) &&
            (proto->InventoryType == INVTYPE_WEAPON || proto->InventoryType == INVTYPE_WEAPONMAINHAND ||
             proto->InventoryType == INVTYPE_2HWEAPON);
 }
@@ -3091,20 +3108,15 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance, int32
                             continue;
 
                         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-                        // disable next expansion gear
-                        bool const worldforged = IsCoaWorldforged(itemId);
-                        if (sPlayerbotAIConfig.limitGearExpansion && bot->GetLevel() <= 60 && itemId >= 23728 &&
-                            !worldforged)
-                            continue;
-
-                        if (sPlayerbotAIConfig.limitGearExpansion && bot->GetLevel() <= 70 && itemId >= 35570 &&
-                            !worldforged &&
-                            itemId != 36737 && itemId != 37739 &&
-                            itemId != 37740)  // transition point from TBC -> WOTLK isn't as clear, and there are other
-                                              // wearable TBC items above 35570 but nothing of significance
-                            continue;
-
                         if (!proto)
+                            continue;
+
+                        // disable next expansion gear (3.3.1: also the Burning Crusade greens of lower ids, such as
+                        // Fel Iron Chain Coif on a level 60 bot of a Classic realm)
+                        if (sPlayerbotAIConfig.limitGearExpansion &&
+                            CoaGearExpansionRules::LaterExpansion(
+                                itemId, proto->Quality, proto->ItemLevel, bot->GetLevel(),
+                                sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), IsCoaWorldforged(itemId)))
                             continue;
 
                         if (shouldCheckGS && gearScoreLimit != 0 &&
@@ -3481,29 +3493,30 @@ inline Item* StoreNewItemInInventorySlot(Player* player, uint32 newItemId, uint3
 
 void PlayerbotFactory::InitBags(bool destroyOld)
 {
+    // CoA 3.3.1: a Classic bag on a Classic realm; a bag is only destroyed empty, and its slot no longer left bare.
+    uint32 const newItemId = CoaGearExpansionRules::FactoryBag(sPlayerbotAIConfig.limitGearExpansion,
+                                                               sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
+    ItemTemplate const* newProto = sObjectMgr->GetItemTemplate(newItemId);
+    if (!newProto)
+        return;
+    bool const randomBot = sRandomPlayerbotMgr.IsRandomBot(bot);
     for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
     {
-        uint32 newItemId = 51809;
         Item* old_bag = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (old_bag && old_bag->GetTemplate()->ItemId == newItemId)
+        Bag* const oldBag = old_bag ? old_bag->ToBag() : nullptr;
+        if (old_bag && !oldBag)
             continue;
-
+        CoaGearExpansionRules::BagSlot const what = CoaGearExpansionRules::ForSlot(
+            oldBag ? oldBag->GetEntry() : 0, oldBag ? oldBag->GetTemplate()->ContainerSlots : 0,
+            oldBag && oldBag->IsEmpty(), newItemId, newProto->ContainerSlots, destroyOld, randomBot);
+        if (what == CoaGearExpansionRules::BagSlot::Keep)
+            continue;
         uint16 dest;
         if (!CanEquipUnseenItem(slot, dest, newItemId))
             continue;
-
-        if (old_bag && destroyOld)
+        if (what == CoaGearExpansionRules::BagSlot::Replace)
             bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
-
-        if (old_bag)
-            continue;
-
         bot->EquipNewItem(dest, newItemId, true);
-        // if (newItem)
-        // {
-        //     newItem->AddToWorld();
-        //     newItem->AddToUpdateQueueOf(bot);
-        // }
     }
 }
 
@@ -3592,9 +3605,7 @@ void PlayerbotFactory::EnchantItem(Item* item)
     if (!enchant)
         return;
 
-    bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, false);
-    item->SetEnchantment(PERM_ENCHANTMENT_SLOT, id, 0, 0, bot->GetGUID());
-    bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, true);
+    CoaWorld::SetEnchant(bot, item, PERM_ENCHANTMENT_SLOT, id, bot->GetGUID(), "autogear");
 }
 
 bool PlayerbotFactory::CanEquipUnseenItem(uint8 slot, uint16& dest, uint32 item)
@@ -3637,6 +3648,10 @@ void PlayerbotFactory::InitTradeSkills()
     std::vector<WeightedProfessionPair> professionPairs = professionRollType == ProfessionRollType::Class
                                                               ? GetClassProfessionPairs(bot)
                                                               : GetRandomProfessionPairs();
+    // CoA 3.3.1: no pair with a profession the bots no longer have (Inscription, Jewelcrafting), where the rule holds
+    // (a realm capped at 60 or less).
+    if (CoaEconomy::Professions::Active())
+        CoaProfessionRules::DropRetired(professionPairs);
 
     std::vector<uint16> knownPrimarySkills;
     for (uint32 tradeSkill : tradeSkills)
@@ -3648,7 +3663,8 @@ void PlayerbotFactory::InitTradeSkills()
     std::vector<uint16> primarySkills;
     auto addPrimarySkill = [&primarySkills, maxPrimaryTradeSkills](uint16 skillId)
     {
-        if (!skillId || !IsPrimaryTradeSkill(skillId) || primarySkills.size() >= maxPrimaryTradeSkills)
+        if (!skillId || !IsPrimaryTradeSkill(skillId) || primarySkills.size() >= maxPrimaryTradeSkills ||
+            CoaEconomy::Professions::Retired(skillId))
             return;
 
         if (std::find(primarySkills.begin(), primarySkills.end(), skillId) == primarySkills.end())
@@ -3706,7 +3722,8 @@ void PlayerbotFactory::InitTradeSkills()
         {
             for (uint32 tradeSkill : tradeSkills)
             {
-                if (IsPrimaryTradeSkill(tradeSkill) && tradeSkill != primarySkills.front())
+                if (IsPrimaryTradeSkill(tradeSkill) && tradeSkill != primarySkills.front() &&
+                    !CoaEconomy::Professions::Retired(tradeSkill))
                 {
                     addPrimarySkill(static_cast<uint16>(tradeSkill));
                     break;
@@ -3767,6 +3784,24 @@ void PlayerbotFactory::InitTradeSkills()
                                 : 0));
 
     InitTradeSpecializations();
+}
+
+// CoA 3.3.1: a bot that has a profession the bots no longer have (Inscription, Jewelcrafting) loses it, with its recipes (the draw
+// below drops a known skill it does not keep), and gets the one the draw gives in its place, with its trainer recipes.
+bool PlayerbotFactory::RetireProfessions(Player* bot)
+{
+    if (!bot || !sRandomPlayerbotMgr.IsRandomBot(bot))
+        return false;
+    bool retired = false;
+    for (uint32 tradeSkill : tradeSkills)
+        if (IsPrimaryTradeSkill(tradeSkill) && bot->HasSkill(tradeSkill) && CoaEconomy::Professions::Retired(tradeSkill))
+            retired = true;
+    if (!retired)
+        return false;
+    PlayerbotFactory factory(bot, bot->GetLevel());
+    factory.InitTradeSkills();
+    factory.InitAvailableSpells();
+    return true;
 }
 
 void PlayerbotFactory::InitTradeSpecializations()
@@ -5715,6 +5750,7 @@ Item* PlayerbotFactory::StoreItem(uint32 itemId, uint32 count)
     if (msg != EQUIP_ERR_OK)
         return nullptr;
 
+    CoaWorld::StartGearScope const startGear;  // CoA World 3.3.1: what the factory stores is "start" (its tools too)
     return bot->StoreNewItem(sDest, itemId, true, Item::GenerateItemRandomPropertyId(itemId));
 }
 
@@ -5787,6 +5823,14 @@ void PlayerbotFactory::InitInventoryEquip()
             continue;
 
         if (!CanEquipItem(proto))
+            continue;
+
+        // 3.3.1: no Blizzard gear of a later expansion in the bags either (equipped later as an upgrade); the CoA items
+        // of higher ids keep their place here.
+        if (sPlayerbotAIConfig.limitGearExpansion && itr.first <= CoaGearExpansionRules::LAST_BLIZZARD_ITEM &&
+            CoaGearExpansionRules::LaterExpansion(itr.first, proto->Quality, proto->ItemLevel, bot->GetLevel(),
+                                                  sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL),
+                                                  IsCoaWorldforged(itr.first)))
             continue;
 
         ids.push_back(itr.first);
@@ -6021,9 +6065,7 @@ void PlayerbotFactory::ApplyEnchantTemplate(uint8 spec)
                 return;
             }
 
-            bot->ApplyEnchantment(pItem, PERM_ENCHANTMENT_SLOT, false);
-            pItem->SetEnchantment(PERM_ENCHANTMENT_SLOT, enchantid, 0, 0);
-            bot->ApplyEnchantment(pItem, PERM_ENCHANTMENT_SLOT, true);
+            CoaWorld::SetEnchant(bot, pItem, PERM_ENCHANTMENT_SLOT, enchantid, ObjectGuid::Empty, "autogear");
         }
     // botAI->EnchantItemT((*itr).SpellId, (*itr).SlotId);
     // const SpellItemEnchantmentEntry* a = sSpellItemEnchantmentStore.LookupEntry(1);
@@ -6148,9 +6190,7 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         // enchant item
         if (bestEnchantId != -1)
         {
-            bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, false);
-            item->SetEnchantment(PERM_ENCHANTMENT_SLOT, bestEnchantId, 0, 0, bot->GetGUID());
-            bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, true);
+            CoaWorld::SetEnchant(bot, item, PERM_ENCHANTMENT_SLOT, bestEnchantId, bot->GetGUID(), "autogear");
         }
         if (!item->HasSocket())
             continue;
@@ -6212,9 +6252,8 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
             }
             if (enchantIdChosen == -1)
                 continue;
-            bot->ApplyEnchantment(item, EnchantmentSlot(enchant_slot), false);
-            item->SetEnchantment(EnchantmentSlot(enchant_slot), enchantIdChosen, 0, 0, bot->GetGUID());
-            bot->ApplyEnchantment(item, EnchantmentSlot(enchant_slot), true);
+            CoaWorld::SetEnchant(bot, item, EnchantmentSlot(enchant_slot), enchantIdChosen, bot->GetGUID(),
+                                 "autogear");
             curCount = GetCurrentGemsCount();
             if (jewelersGemChosen)
                 ++jewelersCount;

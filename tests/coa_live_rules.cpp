@@ -138,6 +138,38 @@ int main()
     assert(Classify(NormalizeWhisper("hi can u inv"), ib.IntentsOf(0)) == "group");
     assert(Classify(NormalizeWhisper("this is nice"), ib.IntentsOf(0)) == "fallback");  // "this" is not "hi"
     assert(Classify(NormalizeWhisper("botany"), ib.IntentsOf(0)) == "fallback");
+    // A bot's " Bot" surname is not the question (3.4.1): only after a bot's first name, the real question stays.
+    {
+        auto const isBot = [](std::string const& w) { return w == "rowan"; };
+        auto const intent = [&](char const* line) {
+            return LineIntentOf(DropBotSurnames(NormalizeWhisper(line), isBot), ib.IntentsOf(0), ib.IntentsOf(2));
+        };
+        assert(DropBotSurnames(" hi rowan bot how are you ", isBot) == " hi rowan how are you ");
+        assert(intent("hi rowan bot, how are you?") == "hello");
+        assert(intent("are you a bot?") == "bot");
+        assert(intent("rowan bot are you a bot?") == "bot");
+        assert(intent("lol bot") == "bot");  // "lol" is no bot's name
+        assert(intent("bot?") == "bot");
+        assert(DropBotSurnames(" rowan bot rowan bot ", isBot) == " rowan rowan ");
+        assert(DropBotSurnames(" rowan bots ", isBot) == " rowan bots ");
+    }
+    // A question is never "fine" (3.4.1: "a good spot ... ?" got "nice"); the player's "good" / "yes, all good" is.
+    {
+        Bank fb;
+        fb.AddIntent(0, 30, "where", "where,how do i get,how to get,how do i find,how to find");
+        fb.AddIntent(0, 62, "howru", "how are you,you good,u good");
+        fb.AddIntent(0, 70, "hello", "hi,hey,hello,yo,sup");
+        fb.AddIntent(0, 75, "fine", "fine,good,great,all good,yes,ok,nice");
+        auto const intent = [&](char const* line, bool q) {
+            return LineIntentOf(NormalizeWhisper(line), fb.IntentsOf(0), fb.IntentsOf(2), q);
+        };
+        assert(intent("anyone know a good spot to level around here?", true) == "fallback");
+        assert(intent("anyone know a good spot to level around here", false) == "fine");  // no '?': as before
+        assert(intent("good", false) == "fine" && intent("yes, all good", false) == "fine");
+        assert(intent("you good?", true) == "howru");  // only "fine" changes
+        assert(intent("hey, all good?", true) == "hello");
+        assert(LineIntentOf(NormalizeWhisper("good"), fb.IntentsOf(0), fb.IntentsOf(2)) == "fine");  // default: no '?'
+    }
     assert(Classify(NormalizeWhisper("t'es un bot ?"), ib.IntentsOf(2)) == "bot");
     assert(Classify(NormalizeWhisper("hello"), ib.IntentsOf(3)) == "hello");  // no locale 3: English
 
@@ -198,6 +230,63 @@ int main()
     assert(answer("combien ?") == OfferAnswer::Quote && answer("oui") == OfferAnswer::Yes);
     assert(answer("|cffffffff|hitem:2590:0:0:0:0:0:0:0:0|h[wool cloth]|h|r") == OfferAnswer::Other);
     assert(answer("lol") == OfferAnswer::Other && answer("looking for a guild ?") == OfferAnswer::Other);
+    {
+        // A request to group in French on an English bank, and English on a French one (29/11)
+        std::vector<Intent> en = {{10, "bot", SplitKeywords("bot")}, {20, "group", SplitKeywords("group,inv,join")},
+                                  {70, "hello", SplitKeywords("hello,hi")}};
+        std::vector<Intent> fr = {{20, "group", SplitKeywords("groupe,inv")}, {70, "hello", SplitKeywords("salut")}};
+        assert(LineIntentOf(NormalizeWhisper("tu veux grouper avec nous ?"), en, fr) == "group");
+        assert(LineIntentOf(NormalizeWhisper("salut, on groupe ?"), en, fr) == "group");
+        assert(LineIntentOf(NormalizeWhisper("invite-moi stp"), en, fr) == "group");
+        assert(LineIntentOf(NormalizeWhisper("tu viens avec moi ?"), en, fr) == "group");
+        assert(LineIntentOf(NormalizeWhisper("salut"), en, fr) == "hello");
+        assert(LineIntentOf(NormalizeWhisper("t es un bot ? invite moi"), en, fr) == "bot");
+        assert(LineIntentOf(NormalizeWhisper("you want group with me ?"), fr, en) == "group");
+        assert(LineIntentOf(NormalizeWhisper("c est quoi ton nom"), en, fr) == "fallback");
+        // Not a request: the other bank's broad "group" keywords stay out, and /say never invites for these.
+        assert(LineIntentOf(NormalizeWhisper("mon groupe de raid est nul"), en, fr) == "fallback");
+        assert(LineIntentOf(NormalizeWhisper("mon groupe de raid est nul"), fr, en) == "fallback");  // own bank too now
+        assert(LineIntentOf(NormalizeWhisper("my group sucks"), en, fr) == "fallback");
+        assert(LineIntentOf(NormalizeWhisper("inv"), en, fr) == "group" && LineIntentOf(NormalizeWhisper("inv pls"), en, fr) == "group");
+        assert(LineIntentOf(NormalizeWhisper("hi can u inv"), en, fr) == "group" && LineIntentOf(NormalizeWhisper("group?"), en, fr) == "group");
+        // "guild" only on a request form (29/11, Thestin: two questions about its guild got a recruiting answer).
+        std::vector<Intent> eng = {{15, "guild", SplitKeywords("guild,guilds,lf guild,join my guild,recruiting")},
+                                   {20, "group", SplitKeywords("group,inv,join")}};
+        std::vector<Intent> frg = {{15, "guild", SplitKeywords("guilde,guild,rejoindre ma guilde,recrute")},
+                                   {20, "group", SplitKeywords("groupe,inv")}};
+        assert(LineIntentOf(NormalizeWhisper("ahah this one look good ! your guild is cool ?"), eng, frg) == "fallback");
+        assert(LineIntentOf(NormalizeWhisper("nah does your guild is a good place to be ?"), eng, frg) == "fallback");
+        assert(LineIntentOf(NormalizeWhisper("ta guilde est sympa ?"), frg, eng) == "fallback");
+        assert(LineIntentOf(NormalizeWhisper("c est quoi ta guilde ?"), frg, eng) == "fallback");
+        assert(LineIntentOf(NormalizeWhisper("join my guild?"), eng, frg) == "guild");
+        assert(LineIntentOf(NormalizeWhisper("are you recruiting?"), eng, frg) == "guild");
+        assert(LineIntentOf(NormalizeWhisper("invite me to your guild"), eng, frg) == "guild");
+        assert(LineIntentOf(NormalizeWhisper("tu veux rejoindre ma guilde ?"), frg, eng) == "guild");
+        assert(LineIntentOf(NormalizeWhisper("je recrute pour ma guilde"), frg, eng) == "guild");
+        assert(LineIntentOf(NormalizeWhisper("tu peux m'inviter dans ta guilde ?"), frg, eng) == "guild");
+        // "trade" only about a price (29/11, Ardir: "and you have how much ilevel ?" got the bank's trade answer).
+        std::vector<Intent> ent = {{40, "trade", SplitKeywords("wts,wtb,buy,sell,selling,buying,price,how much")}};
+        std::vector<Intent> frt = {{40, "trade", SplitKeywords("vds,ach,wts,wtb,vends,vendre,achète,achete,acheter,prix,combien")}};
+        auto talk = [&](char const* line) { return LineIntentOf(NormalizeWhisper(line), ent, frt) == "fallback"; };
+        auto deal = [&](char const* line) { return LineIntentOf(NormalizeWhisper(line), ent, frt) == "trade"; };
+        assert(talk("and you have how much ilevel ?") && talk("how much ilvl do you have?") && talk("how much hp u have"));
+        assert(talk("how much time have you played?") && talk("how much dps do you do?") && talk("how old are you, how much years"));
+        assert(talk("tu as combien de niveau ?") && talk("combien de temps tu joues ?") && talk("t as combien d ilvl ?"));
+        assert(talk("combien de dps tu fais ?") && talk("you best item equip is ?"));
+        assert(deal("how much for this?") && deal("how much ?") && deal("wts linen cloth") && deal("do you sell bags?"));
+        assert(deal("combien pour ton sac ?") && deal("tu vends quoi ?") && deal("je vends du lin"));
+        assert(deal("what's the price?") && deal("prix ?"));
+        assert(!AsksGroup(NormalizeWhisper("mon groupe de raid est nul")));
+        assert(!AsksGroup(NormalizeWhisper("je suis déjà groupé")));
+        assert(!AsksGroup(NormalizeWhisper("je suis en groupe avec mes potes")));
+        assert(!AsksGroup(NormalizeWhisper("j ai quitté mon groupe")));
+        assert(!AsksGroup(NormalizeWhisper("je veux pas grouper")) && !AsksGroup(NormalizeWhisper("don't invite me")));
+        // B (29/11, EXE final 5): the leader proposes a dungeon to its own party: no request to group, the model talks.
+        assert(!AsksGroup(NormalizeWhisper("d accord et vous voulez faire une donjon ?")));
+        assert(!AsksGroup(NormalizeWhisper("my raid group sucks")));
+        assert(AsksGroup(NormalizeWhisper("tu veux pas grouper ?")) && AsksGroup(NormalizeWhisper("wanna group up?")));
+        assert(AsksGroup(NormalizeWhisper("tu veux faire groupe avec moi ?")));
+    }
     assert(AsksPrice(NormalizeWhisper("how much")) && AsksPrice(NormalizeWhisper("combien")) &&
            !AsksPrice(NormalizeWhisper("send it")));
     assert(DeclinesDeal(NormalizeWhisper("no thanks")) && DeclinesDeal(NormalizeWhisper("trop cher")) &&
@@ -300,6 +389,33 @@ int main()
         assert(DrawThread(night, CH_GENERAL, 0, 3, mageInElwynn, 3, rng) == &night.threads[CH_GENERAL][0][0]);
         assert(!DrawThread(night, CH_GENERAL, 0, 3, mageInElwynn, 2, rng));  // three speakers, two bots
         assert(!DrawThread(night, CH_WORLD, 0, 3, mageInElwynn, 3, rng));
+
+        // A conversation of one speaker (11 in the 3.0.17 night bank): drawn, but no bot is answered (%player), and
+        // no step reads the cast past its end (3.1.3 to 3.4: the world crashed in Values on cast[1]).
+        Thread alone;
+        alone.steps = {{1, "anyone knows a good spot for farming gold in %zone?"}, {1, "ty, ill check it out."}};
+        Bank solo;
+        solo.threads[CH_GENERAL][0].push_back(alone);
+        Thread const* drawn = DrawThread(solo, CH_GENERAL, 0, 3, mageInElwynn, 4, rng);
+        assert(drawn && drawn->Speakers() == 1);
+        for (ThreadStep const& step : drawn->steps)
+        {
+            size_t const at = CastIndex(step.speaker, 1);
+            assert(at == 0 && AnsweredIndex(at, 1) == -1);
+        }
+        // Every speaker of every cast stays inside it; the one answered is another bot of the cast.
+        for (size_t cast = 1; cast <= 3; ++cast)
+            for (uint32_t raw : {0u, 1u, 2u, 3u, 4u, 255u})
+            {
+                uint8_t const speaker = ThreadSpeaker(raw);
+                assert(speaker >= 1 && speaker <= THREAD_SPEAKERS_MAX);
+                size_t const at = CastIndex(uint8_t(raw), cast);
+                assert(at < cast);
+                int const answered = AnsweredIndex(at, cast);
+                assert(cast == 1 ? answered == -1 : (answered >= 0 && size_t(answered) < cast && size_t(answered) != at));
+            }
+        assert(ThreadSpeaker(0) == 1 && ThreadSpeaker(2) == 2 && ThreadSpeaker(9) == 3);
+        assert(CastIndex(0, 2) == 0 && CastIndex(3, 2) == 1 && CastIndex(2, 3) == 1);
     }
 
     // Trade pace: 30 to 90 s for one a minute, never under 5 s; a speaker not heard lately.
@@ -320,5 +436,33 @@ int main()
         assert(PickSpeaker(0, {}, {}, rng) == SIZE_MAX);
     }
 
+// 29/11: a French line from an enUS client gets French; a request to group gets its reason, never a draw.
+    {
+        auto nw = [](char const* line) { return NormalizeWhisper(line); };
+        assert(LineLocaleOf(nw("salut, tu fais quoi de beau ?"), 0) == 2 && LineLocaleOf(nw("on groupe ?"), 0) == 2);
+        assert(LineLocaleOf(nw("tu veux grouper ?"), 0) == 2 && LineLocaleOf(nw("ça va ?"), 0) == 2);
+        assert(LineLocaleOf(nw("what's your class?"), 2) == 0 && LineLocaleOf(nw("hey, wanna group?"), 2) == 0);
+        assert(LineLocaleOf(nw("don't know"), 0) == 0 && LineLocaleOf(nw("ok"), 2) == 2 && LineLocaleOf(nw("ok"), 0) == 0);
+        std::vector<Intent> const none;
+        assert(AsksGroup(nw("tu veux grouper ?")) && AsksGroup(nw("on groupe ?")));
+        assert(LineIntentOf(nw("tu veux grouper ?"), none, none) == "group" &&
+               LineIntentOf(nw("on groupe ?"), none, none) == "group");
+        assert(std::string(GroupAnswer(false, false, false, 2, false, false, false)) == "wh_group_yes");
+        assert(std::string(GroupAnswer(true, false, false, 0, false, false, true)) == "wh_group_no_busy");
+        assert(std::string(GroupAnswer(false, true, false, 0, false, false, true)) == "wh_group_no_busy");
+        assert(std::string(GroupAnswer(false, false, true, 0, false, false, true)) == "wh_group_no_busy");
+        assert(std::string(GroupAnswer(false, false, false, -6, false, false, true)) == "wh_group_no_level");
+        assert(std::string(GroupAnswer(false, false, false, 0, true, false, true)) == "wh_group_invite_me");
+        assert(std::string(GroupAnswer(false, false, false, 0, true, true, true)) == "wh_group_no_full");
+        assert(std::string(GroupAnswer(false, false, false, 0, true, false, false)) == "wh_group_no");
+    }
+
+    // The channel a line is said on: the caller's option over the situation's (the bank's "wh_" answer to a party
+    // line went out as a whisper since 13/11).
+    assert(SaidOn(CH_WHISPER, false, true, false) == CH_PARTY);
+    assert(SaidOn(CH_WHISPER, true, false, false) == CH_NEAR);
+    assert(SaidOn(CH_PARTY, false, false, true) == CH_WHISPER);
+    assert(SaidOn(CH_TRADE, false, false, false) == CH_TRADE);
+    assert(SaidOn(CH_NEAR, true, true, false) == CH_PARTY);
     return 0;
 }

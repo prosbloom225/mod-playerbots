@@ -13,6 +13,7 @@
 #include "CoaAuctionHouseBot.h"
 #include "CoaCraftOrders.h"
 #include "CoaEconomyRules.h"
+#include "CoaFormulaRules.h"
 #include "CoaGearScore.h"
 #include "CoaMarketPrices.h"
 #include "CoaMaterials.h"
@@ -486,11 +487,23 @@ namespace
 
         if (crafted && underCap(crafted))
             loot.push_back(crafted);
-        ForEachBagItem(bot, [&](Item* item)
+        // 3.4: two passes, the protected bind-on-equip rares and epics first (they never go to a vendor: the house is
+        // their way out), then the rest within the turn's places.
+        uint32 protectedTaken = 0, othersTaken = uint32(loot.size());
+        auto consider = [&](Item* item, uint32 pass)
         {
             if (item == crafted || item == held)
                 return;
-            if (loot.size() >= maxItems || item->IsSoulBound() || item->IsInTrade())
+            ItemTemplate const* itemProto = item->GetTemplate();
+            bool const isProtected = CoaEconomyRules::ProtectedBoe(itemProto->Bonding == BIND_WHEN_EQUIPPED,
+                                                                   item->IsSoulBound(), itemProto->Quality);
+            // 3.4 (final 8): the green ones before the rest, within the same places.
+            bool const isGreen = CoaEconomyRules::GreenBoe(itemProto->Bonding == BIND_WHEN_EQUIPPED, item->IsSoulBound(),
+                                                           itemProto->Quality);
+            if (CoaEconomyRules::ListingPass(isProtected, isGreen) != pass)
+                return;
+            if (!CoaEconomyRules::TakesListingPlace(isProtected, protectedTaken, othersTaken, maxItems) ||
+                item->IsSoulBound() || item->IsInTrade())
                 return;
             // Never its ammunition, the consumables it uses, a vendor good or an item CoA does not have.
             if (!Sellable::BotMayList(item->GetTemplate(), false))
@@ -503,15 +516,32 @@ namespace
                 return;
             // 3.1.4: beyond that stock, a material of its stock is surplus, sold whatever its use for a profession.
             bool const surplus = stock.count(item->GetEntry()) != 0;
-            if ((surplus || botAI->GetAiObjectContext()->GetValue<ItemUsage>("item usage", item->GetEntry())->Get() ==
-                                ITEM_USAGE_AH) &&
-                underCap(item))
+            if (!surplus && botAI->GetAiObjectContext()->GetValue<ItemUsage>("item usage", item->GetEntry())->Get() !=
+                                ITEM_USAGE_AH)
+                return;
+            // 3.4: from afar, what the vendor pays better is left before it takes one of the MaxItems places: two cheap
+            // pieces at the front of the bags no longer keep an epic behind them out of the house turn after turn.
+            if (remote)
+            {
+                uint64 const buyout = std::min<uint64>(MAX_MONEY_AMOUNT, CoaEconomyRules::BotListingPrice(
+                    ReferencePrice(item->GetTemplate()), traits.patience, item->GetCount()));
+                if (!CoaEconomyRules::RemoteSellBeatsVendor(buyout, remote->entry->cutPercent,
+                                                            uint64(item->GetTemplate()->SellPrice) * item->GetCount()))
+                {
+                    ++remoteCounters.vendorBetter;
+                    return;
+                }
+            }
+            if (underCap(item))
             {
                 loot.push_back(item);
+                ++(isProtected ? protectedTaken : othersTaken);
                 if (surplus)
                     surplusItems.insert(item);
             }
-        });
+        };
+        for (uint32 pass = 0; pass < CoaEconomyRules::ListingPasses; ++pass)
+            ForEachBagItem(bot, [&](Item* item) { consider(item, pass); });
         if (crafted && !loot.empty() && loot.front() == crafted && !Sellable::BotMayList(crafted->GetTemplate(), true))
             loot.erase(loot.begin());
 
@@ -590,6 +620,64 @@ namespace
         return true;
     }
 
+    // 3.3.1 (Formulas.Buy): when the bots first saw each formula listing (game time), for the players' first day.
+    std::unordered_map<uint32, uint32> formulaSeen;
+
+    // An enchanter buys the cheapest enchanting formula it may learn, under its cap; players' listings wait a day.
+    bool BuyFormula(Player* bot, AuctionHouseObject* house)
+    {
+        uint64 const cap = Artisans::FormulaBuyCap(bot);
+        if (!cap || !house)
+            return false;
+        uint32 const now = uint32(GameTime::GetGameTime().count());
+        uint32 const delay = Artisans::FormulaPlayerDelaySeconds();
+        if (formulaSeen.size() > 50000)
+            formulaSeen.clear();  // bounded; the day starts again for the listings still there
+        AuctionEntry* pick = nullptr;
+        for (auto const& entry : house->GetAuctions())
+        {
+            AuctionEntry* auction = entry.second;
+            if (!auction || !auction->buyout || auction->buyout > cap || auction->owner == bot->GetGUID())
+                continue;
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(auction->item_template);
+            if (!proto || proto->Class != ITEM_CLASS_RECIPE || !Artisans::WantsFormula(bot, proto))
+                continue;
+            uint32 const firstSeen = formulaSeen.try_emplace(auction->Id, now).first->second;
+            ObjectGuid::LowType const seller = auction->owner.GetCounter();
+            bool const sellerIsBot = sRandomPlayerbotMgr.IsRandomBot(seller) || sRandomPlayerbotMgr.IsAddclassBot(seller);
+            if (!CoaFormulaRules::ListingOpenToBots(sellerIsBot, firstSeen, now, delay))
+                continue;
+            if (!pick || auction->buyout < pick->buyout)
+                pick = auction;
+        }
+        if (!pick)
+            return false;
+        uint32 const entry = pick->item_template, price = pick->buyout, id = pick->Id;
+        if (!BuyoutDirect(bot, house, pick))
+            return false;
+        formulaSeen.erase(id);
+        CollectAuctionMail(bot);
+        Artisans::NoteFormulaBought(bot, entry, price, true);
+        Artisans::LearnHeldFormulas(bot, "auction", entry, price);
+        return true;
+    }
+
+    // 3.4 final 8: the worn bind-on-equip rare or epic of the candidate's slot keeps it out without a clear gain
+    // (CoaEconomyRules::BuyReplacesWorn). The score's percentage is computed for such a slot only.
+    bool KeepsWornBoe(Player* bot, ItemTemplate const* proto, Item* item)
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        uint8 const slot = botAI ? botAI->FindEquipSlot(proto, NULL_SLOT, true) : uint8(NULL_SLOT);
+        Item* worn = slot != NULL_SLOT ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr;
+        ItemTemplate const* wornProto = worn ? worn->GetTemplate() : nullptr;
+        if (!wornProto || !CoaEconomyRules::WornBoeGuarded(wornProto->Bonding == BIND_WHEN_EQUIPPED, worn->IsSoulBound(),
+                                                           wornProto->Quality, proto->Quality))
+            return false;
+        bool emptySlot = false;
+        float const pct = CoaGearScore::UpgradePct(bot, proto->ItemId, item ? item->GetItemRandomPropertyId() : 0, emptySlot);
+        return !CoaEconomyRules::BuyReplacesWorn(true, pct);
+    }
+
     bool BuyOne(Player* bot, ObjectGuid auctioneer, AuctionHouseObject* house, Traits const& traits, bool remote = false)
     {
         // A thrifty bot spends down to 30 % of its share.
@@ -636,7 +724,7 @@ namespace
 
             Item* item = sAuctionMgr->GetAItem(auction->item_guid);
             float const gain = CoaGearScore::UpgradeGain(bot, proto->ItemId, item ? item->GetItemRandomPropertyId() : 0);
-            if (gain > bestGain)
+            if (gain > bestGain && !KeepsWornBoe(bot, proto, item))
             {
                 bestGain = gain;
                 best = auction;
@@ -748,6 +836,8 @@ namespace
         if (!BuyOne(bot, visit.auctioneer, sAuctionMgr->GetAuctionsMap(npc->GetFaction()), traits))
             Materials::BuyStock(bot, visit.auctioneer, npc,
                 CoaEconomyRules::BotBudget(bot->GetMoney(), settings.maxBudgetPercent, traits.thrift));
+        // 3.3.1 (Formulas.Buy): an enchanter also looks for a formula it may learn.
+        BuyFormula(bot, sAuctionMgr->GetAuctionsMap(npc->GetFaction()));
     }
 
     // A bot's turn: false until its first turn (spread over the interval) or its next one comes.
@@ -952,6 +1042,9 @@ bool RequestVisit(Player* bot, ObjectGuid auctioneer)
     if (queue.size() >= MaxQueue)
     {
         ++pathCounters.queueFull;
+        // 3.4 fix: tried again in QueueFullRetrySeconds, not at once (the bot walked back to the auctioneer at each
+        // idle turn while the queue stayed full).
+        last = CoaEconomyRules::QueueFullVisitStamp(now, settings.cooldownSeconds, CoaEconomyRules::QueueFullRetrySeconds);
         return false;
     }
     last = now;

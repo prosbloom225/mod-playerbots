@@ -5,6 +5,7 @@
  */
 
 #include "CoaPopulationRules.h"
+#include "CoaFarMapRules.h"
 #include "CoaLevelupTeleportRules.h"
 #include "Config.h"
 #include "CoaWorldGuildPresence.h"
@@ -12,6 +13,7 @@
 #include "CoaEconomyRules.h"
 #include "CoaWorldBgSim.h"
 #include "RandomPlayerbotMgr.h"
+#include "CoaOrphanRules.h"
 #include "CoaLfgRules.h"
 #include "CoaPathProbe.h"
 #include "GameTime.h"
@@ -67,6 +69,7 @@
 #include "RaceMgr.h"
 #include "Random.h"
 #include "RandomBotLevelMgr.h"
+#include "CoaMoveAudit.h"
 #include "RandomPlayerbotFactory.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -859,6 +862,7 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
             uint8 rClass;
             uint8 rRace;
             uint32 accountId;
+            uint8 level = 0;  // CoA World: CoaWorldPopulationLoginOrder
         };
         std::vector<CharacterInfo> allCharacters;
 
@@ -870,7 +874,7 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
             std::unordered_set<uint32> selectedAccounts(accountsToUse.begin(), accountsToUse.end());
             // A plain query: the core has no prepared statement for this range (Seth's patch added one to it).
             QueryResult result = CharacterDatabase.Query(
-                "SELECT guid, class, race, account FROM characters WHERE account BETWEEN {} AND {}", *minimum, *maximum);
+                "SELECT guid, class, race, account, level FROM characters WHERE account BETWEEN {} AND {}", *minimum, *maximum);
             if (result)
             {
                 do
@@ -880,13 +884,34 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
                     if (!selectedAccounts.contains(accountId))
                         continue;
                     allCharacters.push_back({fields[0].Get<uint32>(), fields[1].Get<uint8>(),
-                        fields[2].Get<uint8>(), accountId});
+                        fields[2].Get<uint8>(), accountId, fields[4].Get<uint8>()});
                 } while (result->NextRow());
             }
         }
 
         // Shuffle for class balance
         std::shuffle(allCharacters.begin(), allCharacters.end(), rng);
+
+        // --- CoA World (CoA Monde session) ---
+        // Population: on a self-found realm, the leveling bands below their floor log in first.
+        {
+            std::vector<uint32> levels, guids;
+            for (CharacterInfo const& info : allCharacters)
+            {
+                levels.push_back(info.level);
+                guids.push_back(info.guid);
+            }
+            std::vector<std::size_t> const order = CoaWorldPopulationLoginOrder(levels, guids);
+            if (order.size() == allCharacters.size())
+            {
+                std::vector<CharacterInfo> ordered;
+                ordered.reserve(order.size());
+                for (std::size_t i : order)
+                    ordered.push_back(allCharacters[i]);
+                allCharacters.swap(ordered);
+            }
+        }
+        // --- end CoA World ---
 
         // Separate characters by faction for phased login
         std::vector<CharacterInfo> allianceChars;
@@ -2127,6 +2152,7 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
 
         if (!GetEventValue(botId, "revive"))
         {
+            CoaMoveAudit::TeleportCause const cause("revive", true);  // CoA 3.3.1: the move audit's cause
             Revive(bot);
             return true;
         }
@@ -2165,6 +2191,7 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
             LOG_INFO("playerbots", "coa: {} (level {}) earned no experience for 10 minutes, new grinding spot",
                      bot->GetName(), bot->GetLevel());
             since = now;
+            CoaMoveAudit::TeleportCause const cause("no xp 10 min", true);  // CoA 3.3.1: the move audit's cause
             RandomTeleportGrindForLevel(bot);
             return true;
         }
@@ -2217,6 +2244,7 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
             // }
             // if (randomiser)
             // {
+            CoaMoveAudit::TeleportCause const cause("randomize", true);  // CoA 3.3.1: the move audit's cause
             Randomize(bot);
             LOG_DEBUG("playerbots", "Bot #{} {}:{} <{}>: randomized", botId,
                       bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName());
@@ -2240,6 +2268,7 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
             if (!HeavyAllowed())
                 return false;
             LOG_DEBUG("playerbots", "Bot #{} <{}>: teleport for level and refresh", botId, bot->GetName());
+            CoaMoveAudit::TeleportCause const cause("timer", true);  // CoA 3.3.1: the move audit's cause
             Refresh(bot);
             RandomTeleportForLevel(bot);
             uint32 time = urand(sPlayerbotAIConfig.minRandomBotTeleportInterval,
@@ -2261,6 +2290,11 @@ void RandomPlayerbotMgr::Revive(Player* player)
     SetEventValue(bot, "revive", 0, 0);
 
     Refresh(player);
+    // CoA 3.3.1 (bench 331a): under level 6 the grinding hubs are the races' starting points: a bot revived there rises
+    // where it lay (Refresh) instead of appearing at the starting point (AiPlayerbot.CoaLive.LevelupTeleportGuard).
+    if (!CoaReviveTeleports(sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.LevelupTeleportGuard", true, false),
+                            player->GetLevel()))
+        return;
     RandomTeleportGrindForLevel(player);
 }
 
@@ -2316,7 +2350,8 @@ std::unordered_map<std::string, WorldLocation> bankArrivals;
 // CoA 3.2.2 (the user, 24/11: "à northrend il devrait y avoir 0 bots CoA, ZERO"; 380 bots in map 530 on the showcase,
 // the Exodar, Silvermoon and the zones around): a random bot has no business on map 530 (Outland, the Blood Elves' and
 // Draenei's isles) or 571 (Northrend). CoA starts every race on the old continents (playercreateinfo: maps 0, 1, 609).
-bool CoaFarMap(uint32 mapId) { return mapId == 530 || mapId == 571; }
+// 3.3.1: AiPlayerbot.CoaLive.FarMaps.Allow = 1 opens them: every guard below goes through here (CoaFarMapRules.h).
+bool CoaFarMap(uint32 mapId) { return CoaFarMapBlocked(sPlayerbotAIConfig.coaLiveFarMapsAllow, mapId); }
 
 // CoA 3.2.2 (Pilote, bench of 02b229e4: Opuve and Wylniar, level 19, cast their hearthstone toward map 530 from maps 1
 // and 0, refused by the far map gate, again and again): a random bot whose hearth lies on map 530 or 571 gets its race's
@@ -2446,7 +2481,7 @@ bool CoaRefusesFarMap(Player* bot, uint32 mapId)
 void CoaHomeOfflineFromOutland(std::vector<uint32> const& accounts)
 {
     static bool done = false;
-    if (done || accounts.empty())
+    if (done || accounts.empty() || sPlayerbotAIConfig.coaLiveFarMapsAllow)  // 3.3.1: FarMaps.Allow, no sweep
         return;
     done = true;
     // Only the random bots' accounts (type 1 of the module, in its random account list): never a player's account, nor
@@ -2628,7 +2663,7 @@ WorldLocation BankArrival(WorldLocation const& banker)
 }
 }  // namespace
 
-void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>& locs, bool hearth, bool levelUp)
+void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>& locs, bool hearth, bool guardArrival)
 {
     // ignore when alrdy teleported or not in the world yet.
     if (bot->IsBeingTeleported() || !bot->IsInWorld())
@@ -2701,9 +2736,10 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
                 std::abs(int32(other->GetLevel()) - int32(bot->GetLevel())) <= 5)
                 ++zoneBots[other->GetZoneId()];
 
-    // CoA 3.3: the teleport of a level up only, with AiPlayerbot.CoaLive.LevelupTeleportGuard (see the arrival below).
+    // CoA 3.3: the teleport of a level up; 3.3.1: every teleport for level or grinding (guardArrival), with
+    // AiPlayerbot.CoaLive.LevelupTeleportGuard (see the arrival below).
     bool const arrivalGuard =
-        levelUp && sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.LevelupTeleportGuard", true, false);
+        guardArrival && sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.LevelupTeleportGuard", true, false);
 
     bool stop = false;
     for (uint32 pass = 0; pass < (crowdLimit ? 2u : 1u) && !stop; ++pass)
@@ -2793,8 +2829,9 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
         }
 
         // CoA 3.3 (bench 2 of 3.3: bots appearing at the starting points under the eyes of a player starting a
-        // character): at a level up, the departure is unseen (150 yards below), the arrival too: a location with a
-        // real player within 150 yards of it is left for the next one (none left: the bot stays where it is).
+        // character): the departure is unseen (150 yards below), the arrival too, for a level up and since 3.3.1 every
+        // teleport for level or grinding: a location with a real player within 150 yards of it is left for the next
+        // one (none left: the bot stays where it is and tries again at its next turn).
         if (arrivalGuard)
         {
             bool seen = false;
@@ -2956,11 +2993,11 @@ void RandomPlayerbotMgr::InitArenaTeams()
              RandomPlayerbotFactory::GetBotArenaTeamCount(ARENA_TYPE_5v5), sPlayerbotAIConfig.randomBotArenaTeam5v5Count);
 }
 
-void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot) { TeleportForLevel(bot, false); }
+void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot) { TeleportForLevel(bot); }
 
-void RandomPlayerbotMgr::RandomTeleportForLevelUp(Player* bot) { TeleportForLevel(bot, true); }
+void RandomPlayerbotMgr::RandomTeleportForLevelUp(Player* bot) { TeleportForLevel(bot); }
 
-void RandomPlayerbotMgr::TeleportForLevel(Player* bot, bool levelUp)
+void RandomPlayerbotMgr::TeleportForLevel(Player* bot)
 {
     if (bot->InBattleground())
         return;
@@ -2973,7 +3010,7 @@ void RandomPlayerbotMgr::TeleportForLevel(Player* bot, bool levelUp)
             // 3.1.8: outdoors around the bank, not inside it (BankArrival): the home is set there too.
             for (WorldLocation& loc : locs)
                 loc = BankArrival(loc);
-            RandomTeleport(bot, locs, true, levelUp);
+            RandomTeleport(bot, locs, true, true);  // CoA 3.3.1: the arrival guard
             return;
         }
     }
@@ -2989,7 +3026,7 @@ void RandomPlayerbotMgr::TeleportForLevel(Player* bot, bool levelUp)
 
     if (!locs.empty())
     {
-        RandomTeleport(bot, locs, false, levelUp);
+        RandomTeleport(bot, locs, false, true);  // CoA 3.3.1: the arrival guard
         return;
     }
 }
@@ -3087,7 +3124,7 @@ void RandomPlayerbotMgr::RandomTeleportGrindForLevel(Player* bot)
     LOG_DEBUG("playerbots", "Random teleporting bot {} for level {} ({} locations available)", bot->GetName().c_str(),
               bot->GetLevel(), locs.size());
 
-    RandomTeleport(bot, locs);
+    RandomTeleport(bot, locs, false, true);  // CoA 3.3.1: the arrival guard
 }
 
 void RandomPlayerbotMgr::RandomTeleport(Player* bot)
@@ -3959,25 +3996,51 @@ void RandomPlayerbotMgr::OnPlayerLogout(Player* player)
         players.erase(i);
 }
 
-bool RandomPlayerbotMgr::CoaIsOrphanGroup(Group const* group)
+bool RandomPlayerbotMgr::CoaIsOrphanGroup(Group const* group, bool* left)
 {
+    if (left)
+        *left = false;
     if (!group || group->isBGGroup() || group->isBFGroup() || group->isLFGGroup())
         return false;
 
-    bool character = false;
+    bool character = false, masterGone = false;
     for (Group::MemberSlot const& slot : group->GetMemberSlots())
     {
         // FindConnectedPlayer also finds a player in a battleground (another group) or on a loading screen.
         if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
         {
             // A player, a selfbot, or an alt or addclass bot, which is only online with its owner.
-            if (!GET_PLAYERBOT_AI(member) || !IsRandomBot(member))
-                return false;
+            PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
+            if (!memberAI || !IsRandomBot(member))
+                return CoaOrphanRules::Orphan(true, false, false, false);
+            // 3.3.1 (a player's report, Blackrock Mountain): the player who formed the raid left it with /leave; the
+            // core keeps the bots' raid, all random bots, and they stood still for minutes, still following him.
+            Player* master = memberAI->GetMaster();
+            if (master && !GET_PLAYERBOT_AI(master) && master->GetGroup() != group &&
+                master->GetOriginalGroup() != group)
+                masterGone = true;
         }
         else if (!sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
             character = true;
     }
-    return character;
+    // 3.3.1: a group a real player was seen in, none left in it (/leave then a logout: the master was cleared).
+    bool born = false;
+    {
+        std::lock_guard<std::mutex> guard(coaPlayerGroupsLock);
+        born = coaPlayerGroups.count(group->GetGUID().GetCounter()) > 0;
+    }
+    if (left)
+        *left = CoaOrphanRules::Left(false, character, masterGone, born);
+    return CoaOrphanRules::Orphan(false, character, masterGone, born);
+}
+
+bool RandomPlayerbotMgr::CoaGroupHasRealPlayer(Group const* group)
+{
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
+            if (IsRealPlayer(member))
+                return true;
+    return false;
 }
 
 // The core keeps a player who logs out in his raid, and the bots he left there had no master and stood still
@@ -4000,22 +4063,39 @@ void RandomPlayerbotMgr::CoaReleaseOrphanGroups()
     std::unordered_set<ObjectGuid::LowType> seen;
     std::unordered_map<ObjectGuid::LowType, time_t> orphans;
     std::vector<std::pair<Group*, time_t>> due;
+    std::unordered_set<ObjectGuid::LowType> playerGroups;
+    {
+        std::lock_guard<std::mutex> guard(coaPlayerGroupsLock);
+        playerGroups = coaPlayerGroups;
+    }
     for (auto const& [guid, bot] : playerBots)
     {
         Group* group = bot ? bot->GetGroup() : nullptr;
         if (!group || !seen.insert(group->GetGUID().GetCounter()).second)
             continue;
+        // 3.3.1: the mark of a group formed around a real player (a raid, a party he invited bots in, or joined).
+        if (!group->isBGGroup() && !group->isBFGroup() && CoaGroupHasRealPlayer(group))
+            playerGroups.insert(group->GetGUID().GetCounter());
 
-        if (!CoaIsOrphanGroup(group) || sLFGMgr->GetState(group->GetGUID()) != lfg::LFG_STATE_NONE)
+        bool left = false;
+        if (!CoaIsOrphanGroup(group, &left) || sLFGMgr->GetState(group->GetGUID()) != lfg::LFG_STATE_NONE)
             continue;
 
         auto const known = coaOrphanGroups.find(group->GetGUID().GetCounter());
         time_t const since = known != coaOrphanGroups.end() ? known->second : now;
         orphans.emplace(group->GetGUID().GetCounter(), since);
-        if (now - since >= time_t(delay))
+        // A player who left his group does not come back to it: his bots go after 30 seconds at most.
+        if (now - since >= time_t(left ? std::min<uint32>(delay, 30) : delay))
             due.emplace_back(group, since);
     }
     coaOrphanGroups.swap(orphans);
+    // Marks of the groups gone since the last pass go too (a group's id is never given again until a restart).
+    for (auto it = playerGroups.begin(); it != playerGroups.end();)
+        it = seen.count(*it) ? std::next(it) : playerGroups.erase(it);
+    {
+        std::lock_guard<std::mutex> guard(coaPlayerGroupsLock);
+        coaPlayerGroups.swap(playerGroups);
+    }
 
     uint32 released = 0;
     for (auto const& [group, since] : due)
@@ -4058,7 +4138,7 @@ void RandomPlayerbotMgr::CoaReleaseOrphanGroups()
                 botAI->ResetStrategies();
             }
         }
-        LOG_INFO("playerbots", "coa: released {} bots of a group whose players are offline for {}s", left,
+        LOG_INFO("playerbots.coa", "coa: released {} bots of a group whose players are offline or gone for {}s", left,
                  uint32(now - since));
     }
 }

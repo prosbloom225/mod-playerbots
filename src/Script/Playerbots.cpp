@@ -5,6 +5,7 @@
  */
 
 #include "CoaBotMute.h"
+#include "CoaFormulas.h"
 #include "CoaStarterWeapon.h"
 #include "CoaMoveAudit.h"
 #include "CoaTrust.h"
@@ -26,6 +27,8 @@
 #include "CoaAltAddon.h"
 #include "CoaBotIdentify.h"
 #include "CoaLive.h"
+#include "ChatTriggerContext.h"
+#include "CoaLiveMindRules.h"
 #include "Config.h"
 #include "DatabaseEnv.h"
 #include "DatabaseLoader.h"
@@ -44,7 +47,7 @@
 #include <algorithm>
 
 // Shown to players at login: bump it with every CoA Bots release.
-static constexpr char const* COA_BOTS_VERSION = "3.3";
+static constexpr char const* COA_BOTS_VERSION = "3.4.2";
 
 // For ".playerbots version", which still answers when a host removed the login message.
 char const* CoaBotsVersion() { return COA_BOTS_VERSION; }
@@ -150,11 +153,16 @@ public:
 
     // CoA 3.2.2 (bench of 3606e5be: no dungeon line in an hour of self-found runs): in a group, a rare item is rolled
     // for, and the winner gets it through the roll (Group::CountTheRoll), never through OnPlayerLootItem.
-    void OnPlayerGroupRollRewardItem(Player* player, Item* item, uint32 count, RollVote /*voteType*/, Roll* roll) override
+    void OnPlayerGroupRollRewardItem(Player* player, Item* item, uint32 count, RollVote voteType, Roll* roll) override
     {
         if (!player || !item || !GET_PLAYERBOT_AI(player))
             return;
         ItemTemplate const* proto = item->GetTemplate();
+        // 3.3.1 (AiPlayerbot.CoaLive.LootNeedRecipe): a recipe won on a Need and still to learn, noted for the economy
+        // (learned at the next study, "need" on the dashboard).
+        if (proto && voteType == NEED && sPlayerbotAIConfig.coaLiveLootNeedRecipe &&
+            CoaEconomy::Formulas::Learnable(player, proto))
+            CoaEconomy::Formulas::NoteWonByRoll(player, proto->ItemId);
         if (!proto || proto->Quality < sPlayerbotAIConfig.lootLogMinQuality)
             return;
         Loot const* loot = roll ? roll->getTarget() : nullptr;
@@ -241,12 +249,13 @@ public:
         }
     }
 
-    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float /*x*/, float /*y*/, float /*z*/,
+    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float x, float y, float z,
                                 float /*orientation*/, uint32 /*options*/, Unit* /*target*/) override
     {
         if (CoaRefusesFarMap(player, mapid))  // CoA 3.2.2: no random bot on map 530 or 571, whatever the caller
             return false;
-        CoaMoveAudit::NoteTeleport(player);  // CoA 3.2.2: a teleport by the server, no anomaly for the move audit
+        // CoA 3.2.2: a teleport by the server, no anomaly for the move audit; 3.3.1: written with its cause.
+        CoaMoveAudit::NoteTeleport(player, mapid, x, y, z);
         CoaLeaveInstance::OnBeforeTeleport(player, mapid);
 
         /* for now commmented out until proven its actually required
@@ -412,6 +421,10 @@ public:
             return true;
         }
 
+        // An order naming bots of the group ("follow me <name>"): those only; any other line, every bot as before
+        // (CoaLiveMindRules::NativeTakers, 29/11 final 8).
+        std::vector<PlayerbotAI*> bots;
+        std::vector<std::string> names;
         for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
             Player* const member = itr->GetSource();
@@ -424,8 +437,22 @@ public:
             if (botAI == nullptr)
                 continue;
 
-            botAI->HandleCommand(type, msg, player);
+            bots.push_back(botAI);
+            names.push_back(member->GetName());
         }
+        std::vector<bool> const takers = CoaLiveMindRules::NativeTakers(msg, names);
+        // A report command in a sentence ("dps meter ?" in a raid): never a command for a random bot, which would
+        // whisper its report back, one whisper per bot (CoaLiveMindRules::ReportTalk, 3.5). The player's own bots
+        // too (3.4.2-g, a test of 02/12: "who tanks?" in a raid, an alt whispered "playing with ..." each time); the
+        // command's own form ("who", "stats", BotQuery) still reaches them.
+        static std::set<std::string> const commands = ChatTriggerContext().supports();
+        std::string lowered = msg;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                       [](unsigned char c) { return char(std::tolower(c)); });
+        bool const talk = !GET_PLAYERBOT_AI(player) && CoaLiveMindRules::ReportTalk(lowered, commands);
+        for (size_t i = 0; i < bots.size(); ++i)
+            if (takers[i] && !talk)
+                bots[i]->HandleCommand(type, msg, player);
 
         return true;
     }
@@ -521,6 +548,14 @@ public:
 
     void OnDestructPlayer(Player* player) override
     {
+        // A Player whose load from the database failed (a banned character, or one of another account:
+        // Player::LoadFromDB returns before Object::_Create) is deleted with no update fields, so GetGUID would read a
+        // null pointer. It never got a botAI nor a PlayerbotMgr either: nothing to free. Its name is still empty:
+        // LoadFromDB sets it right after Object::_Create, and every created Player has one. (Not its packed GUID:
+        // Object's constructor already packs a non-empty value into it.)
+        if (!player || player->GetName().empty())
+            return;
+
         PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
 
         if (botAI != nullptr)

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace CoaWorldBgSimRules
 {
@@ -52,6 +53,211 @@ inline uint32_t MatchMinutes(uint32_t min, uint32_t max, uint32_t roll)
 
 // A side has enough players: at least half of the team size, and at least 2.
 inline bool EnoughPerSide(uint32_t have, uint32_t teamSize) { return have >= std::max<uint32_t>(2, (teamSize + 1) / 2); }
+// An extended cost the honor shop pays: honor only (no arena points, no personal rating, no item asked).
+inline bool HonorOnlyCost(uint32_t honor, uint32_t arenaPoints, uint32_t personalRating, bool itemsAsked)
+{
+    return honor > 0 && !arenaPoints && !personalRating && !itemsAsked;
+}
+
+// What a player of this bot's side could buy and wear: a vendor of its side, no honor rank asked, the item's class,
+// race and level (CanUseItem), its reputation, not owned already, a slot to wear it in, and wearable there now
+// (CanEquipNewItem: unique-equipped and item limit categories, so a second insignia is never paid for the bag).
+struct HonorOfferFacts
+{
+    bool vendorOfSide;
+    bool honorRankAsked;
+    bool canUse;
+    bool reputationOk;
+    bool owned;
+    bool hasSlot;
+    bool canEquip;
+};
+inline bool HonorOfferAllowed(HonorOfferFacts const& f)
+{
+    return f.vendorOfSide && !f.honorRankAsked && f.canUse && f.reputationOk && !f.owned && f.hasSlot && f.canEquip;
+}
+
+// Why an offer is refused, for the shop's diagnostic line: the first fact that fails, in HonorOfferRefusalName's
+// order, or HONOR_OFFER_OK when HonorOfferAllowed.
+enum HonorOfferRefusal
+{
+    HONOR_OFFER_SIDE,
+    HONOR_OFFER_RANK,
+    HONOR_OFFER_USE,
+    HONOR_OFFER_REPUTATION,
+    HONOR_OFFER_OWNED,
+    HONOR_OFFER_SLOT,
+    HONOR_OFFER_EQUIP,
+    HONOR_OFFER_OK,
+    HONOR_OFFER_REFUSALS = HONOR_OFFER_OK
+};
+inline HonorOfferRefusal HonorOfferRefused(HonorOfferFacts const& f)
+{
+    if (!f.vendorOfSide)
+        return HONOR_OFFER_SIDE;
+    if (f.honorRankAsked)
+        return HONOR_OFFER_RANK;
+    if (!f.canUse)
+        return HONOR_OFFER_USE;
+    if (!f.reputationOk)
+        return HONOR_OFFER_REPUTATION;
+    if (f.owned)
+        return HONOR_OFFER_OWNED;
+    if (!f.hasSlot)
+        return HONOR_OFFER_SLOT;
+    if (!f.canEquip)
+        return HONOR_OFFER_EQUIP;
+    return HONOR_OFFER_OK;
+}
+inline char const* HonorOfferRefusalName(HonorOfferRefusal r)
+{
+    static char const* const names[] = { "side", "rank", "use", "rep", "owned", "slot", "equip", "ok" };
+    return names[r];
+}
+
+// The diagnostic line of a bot that bought nothing is rate-limited: at most perMinute lines in a minute.
+// True when this one may be written (and counted).
+inline bool DiagLineAllowed(int64_t now, int64_t& minuteStart, uint32_t& written, uint32_t perMinute)
+{
+    if (now >= minuteStart + 60)
+    {
+        minuteStart = now;
+        written = 0;
+    }
+    if (written >= perMinute)
+        return false;
+    ++written;
+    return true;
+}
+
+// The reputation shop (3.4.2, the pre-raid gear a player gets the honest way): a blue or an epic (never a legendary)
+// that asks a reputation of honored or better, sold for gold only (no extended cost) by a vendor, its stock unlimited
+// (a limited stock is the vendor's, not ours to empty). Asking a reputation keeps out the shop, vanity and test
+// vendors: only the factions' quartermasters remain. The bot's own rank, class, side and slot are HonorOfferFacts'.
+constexpr uint32_t GOLD_OFFER_MIN_RANK = 5;  // honored
+inline bool GoldOfferListed(uint32_t extendedCost, uint32_t quality, uint32_t buyPrice, uint32_t maxCount,
+                            uint32_t reputationFaction, uint32_t reputationRank)
+{
+    return extendedCost == 0 && (quality == 3 || quality == 4) && buyPrice > 0 && maxCount == 0 && reputationFaction &&
+           reputationRank >= GOLD_OFFER_MIN_RANK;
+}
+
+// The item's level, never above the bot's (CanUseItem says it too; kept as a rule of its own).
+inline bool OfferLevelAllowed(uint32_t requiredLevel, uint32_t botLevel)
+{
+    return requiredLevel <= botLevel;
+}
+
+// The gold a bot spends there (CoA Economie's floor): the price at most maxPercent of its money, and floor kept after
+// (repairs, the auction house budget, enchanting orders). In copper.
+inline bool GoldAffordable(uint64_t money, uint64_t price, uint64_t floor, uint32_t maxPercent)
+{
+    return price > 0 && price * 100 <= money * maxPercent && money >= price + floor;
+}
+
+// The pace (CoA Economie): one gold piece per bot every botDays days (lastBuyAt 0: never), perDay in all a day.
+inline bool GoldBuyAllowed(int64_t now, int64_t lastBuyAt, uint32_t botDays, uint32_t boughtToday, uint32_t perDay)
+{
+    return (lastBuyAt <= 0 || now >= lastBuyAt + int64_t(botDays) * 86400) && boughtToday < perDay;
+}
+
+// A round's queue: the bots skipped as busy in the last round first (they waited a whole round already), then the
+// highest level first (the level 60 bots hold the most honor and the biggest gap); the rest keeps its order.
+struct ShopQueueEntry
+{
+    uint32_t id;
+    uint32_t level;
+    bool skippedBefore;
+};
+inline void OrderShopQueue(std::vector<ShopQueueEntry>& queue)
+{
+    std::stable_sort(queue.begin(), queue.end(), [](ShopQueueEntry const& a, ShopQueueEntry const& b)
+    {
+        if (a.skippedBefore != b.skippedBefore)
+            return a.skippedBefore;
+        return a.level > b.level;
+    });
+}
+
+// Who may shop as far as people go: a random bot only (never a player's character or alt), without a real-player
+// master, alone or in a group of bots only; a group with a real player in it (or a player's alt bot), never.
+inline bool PeopleLetShop(bool randomBot, bool hasPlayerMaster, bool inGroup, bool playerInGroup)
+{
+    return randomBot && !hasPlayerMaster && (!inGroup || !playerInGroup);
+}
+
+// A bot that left a real battleground shops once it is free again, within windowSeconds of leaving.
+inline bool AfterBattlegroundStillDue(int64_t leftAt, int64_t now, int64_t windowSeconds)
+{
+    return now < leftAt + windowSeconds;
+}
+
+// A bot shops (and wears at once) only when nothing is going on: in the world, alive, out of combat, out of
+// battlegrounds and arenas, and no real-player master (a player's character or alt is never one of them).
+inline bool MayShopNow(bool inWorld, bool alive, bool inCombat, bool inBattlegroundOrArena, bool hasMaster)
+{
+    return inWorld && alive && !inCombat && !inBattlegroundOrArena && !hasMaster;
+}
+
+// One visit: buyOne() until it finds nothing or maxPieces (at least 1) are bought. The pieces bought.
+template <class BuyOne>
+uint32_t BuyUpTo(uint32_t maxPieces, BuyOne buyOne)
+{
+    uint32_t bought = 0;
+    while (bought < std::max<uint32_t>(1, maxPieces) && buyOne())
+        ++bought;
+    return bought;
+}
+
+// A piece a vendor sells for honor, as one bot sees it: its price and the stat-weight gain over the piece it would
+// replace.
+struct HonorPiece
+{
+    uint32_t honor;
+    float gain;
+};
+
+// The affordable pieces with a gain, the best gain per point of honor first, then the larger gain. Per point and not
+// the largest gain: the largest gain first spends a whole stock of honor on one epic trinket and leaves the other
+// slots as they were; per point, the cheap blues come first and the epics when the honor is there again.
+inline std::vector<int> RankHonorPieces(std::vector<HonorPiece> const& pieces, uint32_t honorPoints)
+{
+    std::vector<int> order;
+    for (int i = 0; i < int(pieces.size()); ++i)
+        if (pieces[i].honor <= honorPoints && pieces[i].gain > 0.0f)
+            order.push_back(i);
+    std::stable_sort(order.begin(), order.end(), [&pieces](int a, int b)
+    {
+        float const left = pieces[a].gain * float(std::max<uint32_t>(1, pieces[b].honor));
+        float const right = pieces[b].gain * float(std::max<uint32_t>(1, pieces[a].honor));
+        return left > right || (left == right && pieces[a].gain > pieces[b].gain);
+    });
+    return order;
+}
+
+// The piece to buy, -1 for none: the first of the ranking that the bot's own judgment calls an upgrade
+// (isUpgrade(i): ItemUsage, heavy, so asked of the maxChecks best ones only).
+template <class IsUpgrade>
+int PickHonorPiece(std::vector<HonorPiece> const& pieces, uint32_t honorPoints, uint32_t maxChecks, IsUpgrade isUpgrade)
+{
+    uint32_t checks = 0;
+    for (int i : RankHonorPieces(pieces, honorPoints))
+    {
+        if (checks++ >= maxChecks)
+            break;
+        if (isUpgrade(i))
+            return i;
+    }
+    return -1;
+}
+
+// A bot that found nothing worth buying is looked at again when its honor or its level grew, or after retryAfter
+// seconds (a reputation gained opens pieces too).
+inline bool ShopAgain(uint32_t honorNow, uint32_t levelNow, int64_t now, uint32_t honorThen, uint32_t levelThen,
+                      int64_t then, int64_t retryAfter)
+{
+    return honorNow > honorThen || levelNow != levelThen || now >= then + retryAfter;
+}
 }  // namespace CoaWorldBgSimRules
 
 #endif

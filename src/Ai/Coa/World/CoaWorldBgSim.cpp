@@ -14,6 +14,11 @@
  * a bot with enough honor may buy one PvP piece: only what a real player can buy today, from a vendor that is
  * spawned in the world and sells it for honor (npc_vendor + ItemExtendedCost), with the item's reputation needs.
  * Nothing is hard-coded: when CoA opens such vendors, the bots use them.
+ * The same shop also runs every BgSim.ShopEveryMinutes for the honor of real battlegrounds, BgSim on or off, self-found
+ * realms included (a player there buys from the same vendors): up to BgSim.ShopPieces pieces per visit, each worn at
+ * once, spread over the checks (BgSim.ShopBotsPerTick bots per 30 s); one line per purchase in CoaBots.log. A random
+ * bot back from a real battleground (where the level 60 bots spend their time) shops too, once free, with the same
+ * rules and budget. A bot looked at that bought nothing gets a line saying why (rate-limited).
  *
  * BgSim.ReplaceAutoJoin (default 0: bot battlegrounds keep the world alive): 1, the bots
  * no longer start real battlegrounds and arenas by themselves (RandomBotAutoJoinBG). Always: when a real player
@@ -22,6 +27,7 @@
  */
 
 #include "CoaWorldBgSim.h"
+#include "CoaWorldItemOrigin.h"
 #include "CoaQuietAchievements.h"
 
 #include "CoaWorldBgSimRules.h"
@@ -30,10 +36,14 @@
 #include "CoaWorldStateRules.h"
 #include "CoaWorldGuildRules.h"
 
+#include "CoaMissionMgr.h"
+#include "CoaEconomyRules.h"
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "Group.h"
 #include "Item.h"
+#include "ItemUsageValue.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -49,9 +59,11 @@
 #include "WorldSession.h"
 
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <random>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace
@@ -62,6 +74,12 @@ using namespace CoaWorldBgSimRules;
 constexpr char const* PREFIX = "AiPlayerbot.CoaWorld.BgSim.";
 constexpr uint32 CHECK_MS = 30 * IN_MILLISECONDS;
 constexpr uint32 RETURN_WAIT_SECONDS = 15 * MINUTE;
+constexpr int64 SHOP_RETRY_SECONDS = 6 * HOUR;  // a bot that found nothing is looked at again after this at the latest
+// ItemUsage asked of the best pieces only (heavy, cached per bot): the 3 best, then the 3 next if all 3 were refused,
+// 9 at most per piece bought (with 3, cheap pieces first in gain per point could all be refused and the bot gave up).
+constexpr uint32 SHOP_USAGE_CHECKS = 9;
+constexpr uint32 SHOP_DIAG_PER_MINUTE = 20;     // "honor shop: ... nothing" lines at most, all bots together
+constexpr int64 SHOP_AFTER_BG_SECONDS = 10 * MINUTE;  // a bot back from a real battleground shops within this
 
 struct Settings
 {
@@ -72,6 +90,14 @@ struct Settings
     uint32 botCooldownMinutes = 60;
     bool shop = true;
     bool announce = true;
+    uint32 shopEveryMinutes = 20;  // honor from real battlegrounds too: a round of purchases (0: after BgSim only)
+    uint32 shopPieces = 3;         // at most, per bot and per visit
+    uint32 shopBotsPerTick = 4;    // bots that shop per check (30 s)
+    bool repShop = true;           // the reputation vendors' epics for gold, rank and price as a player's
+    uint32 repShopGoldFloor = 100; // gold a bot keeps after a purchase
+    uint32 repShopMaxPercent = 50; // of its gold, at most, for one piece
+    uint32 repShopBotDays = 7;     // one gold piece per bot in this many days
+    uint32 repShopPerDay = 20;     // gold pieces a day, all bots together
 };
 Settings settings;
 
@@ -106,8 +132,9 @@ struct Match
 struct Offer
 {
     uint32 item;
-    uint32 honor;
-    uint32 vendorFaction;
+    uint32 honor;          // 0: a gold offer (the reputation shop)
+    uint32 vendorFaction;  // the vendor's faction template
+    uint32 vendor = 0;     // the vendor's entry (gold offers: noted as the purchase's detail)
 };
 
 // The battleground's name as the bots say it.
@@ -143,6 +170,9 @@ public:
 
         for (auto itr = _matches.begin(); itr != _matches.end();)
             itr = UpdateMatch(*itr, now) ? std::next(itr) : _matches.erase(itr);
+
+        if (settings.shop)
+            ShopRound(now);  // the rounds (ShopEveryMinutes, 0 = none) and the return from real battlegrounds
 
         if (!settings.enabled || _matches.size() >= settings.matches || now < _nextStart || HumansQueued())
             return;
@@ -352,7 +382,7 @@ private:
             match.honor.erase(itr);
             _cooldown[guid.GetCounter()] = now + settings.botCooldownMinutes * MINUTE;
             if (settings.shop)
-                Shop(bot);
+                ShopPieces(bot, true);
             Back(bot, match);
         }
         return !match.honor.empty() && now < match.until;
@@ -400,68 +430,462 @@ private:
             {
                 Field* f = result->Fetch();
                 ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(f[1].Get<uint32>());
-                if (!cost || !cost->reqhonorpoints || cost->reqarenapoints || cost->reqpersonalarenarating)
+                if (!cost)
                     continue;
                 bool items = false;
                 for (uint32 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++i)
                     items |= cost->reqitem[i] != 0;
-                if (items || !sObjectMgr->GetItemTemplate(f[0].Get<uint32>()))
+                if (!HonorOnlyCost(cost->reqhonorpoints, cost->reqarenapoints, cost->reqpersonalarenarating, items) ||
+                    !sObjectMgr->GetItemTemplate(f[0].Get<uint32>()))
                     continue;
                 _offers.push_back({ f[0].Get<uint32>(), cost->reqhonorpoints, f[2].Get<uint32>() });
             } while (result->NextRow());
         }
-        LOG_INFO("playerbots.coa", "CoA World: {} PvP pieces sold for honor by vendors in the world", _offers.size());
+        size_t const honorOffers = _offers.size();
+        // The reputation shop: the blues and epics asking a reputation that a vendor spawned all year (not for a
+        // holiday only) sells for gold only, as GoldOfferListed says.
+        if (QueryResult result = WorldDatabase.Query(
+                "SELECT DISTINCT v.`item`, t.`faction`, v.`entry`, v.`maxcount` FROM `npc_vendor` v "
+                "JOIN `creature_template` t ON t.`entry` = v.`entry` "
+                "WHERE v.`item` > 0 AND v.`ExtendedCost` = 0 AND EXISTS (SELECT 1 FROM `creature` c WHERE c.`{}` = v.`entry` "
+                "AND NOT EXISTS (SELECT 1 FROM `game_event_creature` g WHERE g.`guid` = c.`guid`))",
+                entryColumn))
+        {
+            do
+            {
+                Field* f = result->Fetch();
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(f[0].Get<uint32>());
+                if (!proto || !GoldOfferListed(0, proto->Quality, proto->BuyPrice, f[3].Get<uint32>(),
+                                               proto->RequiredReputationFaction, proto->RequiredReputationRank))
+                    continue;
+                _offers.push_back({ proto->ItemId, 0, f[1].Get<uint32>(), f[2].Get<uint32>() });
+            } while (result->NextRow());
+        }
+        // The last gold piece of each bot (the pace survives a restart): a "vendor" origin bought from a vendor (detail
+        // > 0; honor purchases note 0) of an item of the reputation shop. Any vendor purchase is "vendor" too: the item
+        // tells them apart.
+        std::unordered_set<uint32> goldItems;
+        for (size_t i = honorOffers; i < _offers.size(); ++i)
+            goldItems.insert(_offers[i].item);
+        if (!goldItems.empty() &&
+            CharacterDatabase.Query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND "
+                                    "table_name = 'coa_item_origin'"))
+            if (QueryResult result = CharacterDatabase.Query(
+                    "SELECT `owner`, `entry`, `at` FROM `coa_item_origin` WHERE `source` = 'vendor' AND `detail` > 0"))
+                do
+                {
+                    Field* f = result->Fetch();
+                    if (!goldItems.count(f[1].Get<uint32>()))
+                        continue;
+                    time_t& last = _goldBoughtAt[f[0].Get<uint32>()];
+                    last = std::max(last, time_t(f[2].Get<uint32>()));
+                } while (result->NextRow());
+        LOG_INFO("playerbots.coa", "CoA World: {} PvP pieces sold for honor, {} reputation pieces for gold by vendors in the world",
+                 honorOffers, _offers.size() - honorOffers);
         return _offers;
     }
 
-    // One piece, the best upgrade the bot can afford, use, and buy from a vendor of its side.
-    void Shop(Player* bot)
+    // The honor of the cheapest piece sold for honor (0: none).
+    uint32 CheapestHonor()
     {
-        std::vector<Offer> const& offers = Offers();
-        if (offers.empty())
-            return;  // nothing sold for honor today: the honor waits
-        FactionTemplateEntry const* own = sFactionTemplateStore.LookupEntry(bot->GetFaction());
-        StatsWeightCalculator calc(bot);
-        Offer const* best = nullptr;
-        float bestGain = 0.0f;
-        for (Offer const& offer : offers)
+        uint32 cheapest = 0;
+        for (Offer const& offer : Offers())
+            if (offer.honor && (!cheapest || offer.honor < cheapest))
+                cheapest = offer.honor;
+        return cheapest;
+    }
+
+    // A bot worth queuing: honor for the cheapest honor piece, or gold beyond the reputation shop's floor.
+    bool MayAfford(Player* bot, uint32 cheapestHonor) const
+    {
+        if (cheapestHonor && bot->GetHonorPoints() >= cheapestHonor)
+            return true;
+        return settings.repShop && bot->GetMoney() > uint64(settings.repShopGoldFloor) * GOLD;
+    }
+
+    // Honor earned in real battlegrounds was never spent: only BgSim's return shopped, and BgSim is off by default, so
+    // level 60 bots kept tens of thousands of honor in the greens and blues of their leveling. Every ShopEveryMinutes,
+    // the random bots with enough honor for the cheapest piece are queued (OrderShopQueue: those skipped as busy in the
+    // last round first, then the highest level first); ShopBotsPerTick of them shop at each check (30 s), so a round
+    // never walks all bots at once, and the next round starts when the queue is done. A bot that found nothing waits
+    // for more honor, a new level or SHOP_RETRY_SECONDS. Random bots only, alone or in a group of bots (BusyWhy,
+    // PeopleLetShop): the honor of a player's character or alt, or of a bot grouped with a player, is never spent.
+    void ShopRound(time_t now)
+    {
+        if (settings.shopEveryMinutes && now >= _nextShopRound)
         {
-            if (offer.honor > bot->GetHonorPoints())
-                continue;
-            FactionTemplateEntry const* vendor = sFactionTemplateStore.LookupEntry(offer.vendorFaction);
-            if (!own || !vendor || vendor->IsHostileTo(*own))
-                continue;
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(offer.item);
-            if (!proto || proto->RequiredHonorRank || bot->CanUseItem(proto) != EQUIP_ERR_OK)
-                continue;
-            if (proto->RequiredReputationFaction &&
-                uint32(bot->GetReputationRank(proto->RequiredReputationFaction)) < proto->RequiredReputationRank)
-                continue;
-            if (bot->HasItemCount(offer.item, 1, true))
-                continue;
-            uint8 const slot = bot->FindEquipSlot(proto, NULL_SLOT, true);
-            if (slot == NULL_SLOT)
-                continue;
-            Item* worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-            float const wornScore = worn ? calc.CalculateItem(worn->GetEntry(), worn->GetItemRandomPropertyId()) : 0.0f;
-            float const score = calc.CalculateItem(offer.item);
-            if (CoaWorldGuildRules::WorthGiving(score, wornScore) && score - wornScore > bestGain)
+            _nextShopRound = now + settings.shopEveryMinutes * MINUTE;
+            std::vector<Offer> const& offers = Offers();
+            if (!offers.empty() && _shopQueue.empty())
             {
-                bestGain = score - wornScore;
-                best = &offer;
+                uint32 const cheapest = CheapestHonor();
+                std::vector<ShopQueueEntry> queue;
+                for (auto const& [guid, bot] : RandomBots())
+                {
+                    if (!bot || !MayAfford(bot, cheapest))
+                        continue;
+                    auto seen = _nothingAt.find(guid.GetCounter());
+                    if (seen == _nothingAt.end() ||
+                        ShopAgain(bot->GetHonorPoints(), bot->GetLevel(), int64(now), seen->second.honor,
+                                  seen->second.level, int64(seen->second.at), SHOP_RETRY_SECONDS))
+                        queue.push_back({ guid.GetCounter(), bot->GetLevel(), _skipped.count(guid.GetCounter()) != 0 });
+                }
+                OrderShopQueue(queue);
+                for (ShopQueueEntry const& entry : queue)
+                    _shopQueue.push_back(ObjectGuid::Create<HighGuid::Player>(entry.id));
+                _skipped.clear();
+                _round = Round{ now, uint32(_shopQueue.size()) };
             }
         }
-        if (!best)
+        uint32 done = ShopAfterBattlegrounds(now);
+        for (; done < settings.shopBotsPerTick && !_shopQueue.empty(); ++done)
+        {
+            ObjectGuid const guid = _shopQueue.front();
+            _shopQueue.pop_front();
+            Player* bot = ObjectAccessor::FindPlayer(guid);
+            if (char const* why = BusyWhy(bot))
+            {
+                ++_round.busy;
+                _skipped.insert(guid.GetCounter());  // first in the next round's queue
+                if (bot)
+                    DiagLine(bot, "round", why, nullptr, now);
+                continue;  // busy: the next round
+            }
+            ++_round.looked;
+            if (ShopPieces(bot, false, "round"))
+            {
+                ++_round.bought;
+                _nothingAt.erase(guid.GetCounter());
+            }
+            else
+                _nothingAt[guid.GetCounter()] = { bot->GetHonorPoints(), bot->GetLevel(), now };
+        }
+        if (_round.queued && _shopQueue.empty())
+        {
+            LOG_INFO("playerbots.coa", "CoA World: honor shop round: {} bots queued, {} busy, {} looked at, {} bought, {} min",
+                     _round.queued, _round.busy, _round.looked, _round.bought, (now - _round.start + 59) / 60);
+            _round = Round{};
+        }
+    }
+
+    // Why a bot may not shop now, nullptr when it may: the rounds and the return from a real battleground share it.
+    char const* BusyWhy(Player* bot)
+    {
+        if (!bot || !bot->IsInWorld())
+            return "offline";
+        if (!bot->IsAlive())
+            return "dead";
+        if (bot->IsInCombat())
+            return "combat";
+        if (bot->InBattleground() || bot->InArena())
+            return "battleground";
+        if (bot->InBattlegroundQueue())
+            return "bg queue";
+        if (bot->IsInFlight() || bot->IsBeingTeleported())
+            return "travel";
+        if (!bot->GetMap() || bot->GetMap()->Instanceable())
+            return "instance";
+        if (IsHeld(bot->GetGUID().GetCounter()))
+            return "held";
+        if (IsBorrowedBot(bot->GetGUID()))
+            return "borrowed";
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!botAI)
+            return "no AI";
+        // A group of bots only may shop in town (unlike IsFreeBot, which keeps groups for the events).
+        if (!PeopleLetShop(sRandomPlayerbotMgr.IsRandomBot(bot), botAI->GetMaster() != nullptr, bot->GetGroup() != nullptr,
+                           PlayerInGroup(bot)))
+            return bot->GetGroup() ? "group with a player" : "a player's bot";
+        return nullptr;
+    }
+
+    // A real player in the bot's group, or one who may be (a member offline or unknown), or a player's own bot.
+    static bool PlayerInGroup(Player* bot)
+    {
+        Group* group = bot->GetGroup();
+        if (!group)
+            return false;
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+        {
+            if (slot.guid == bot->GetGUID())
+                continue;
+            Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+            if (!member || IsHumanPlayer(member))
+                return true;
+            PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member);
+            if (!memberAI || memberAI->GetMaster() || !sRandomPlayerbotMgr.IsRandomBot(member))
+                return true;
+        }
+        return false;
+    }
+
+    // The level 60 bots spend their time in real battlegrounds, where the rounds skip them: a random bot seen in one
+    // at a check shops once it is free again after leaving it (within SHOP_AFTER_BG_SECONDS), before the round's
+    // queue and within the same ShopBotsPerTick. Same rule as the rounds: random bots only, never in combat, a
+    // battleground or an arena, never with a real-player master. The bots shopped this tick.
+    uint32 ShopAfterBattlegrounds(time_t now)
+    {
+        for (auto const& [guid, bot] : RandomBots())
+        {
+            if (!bot || !bot->IsInWorld())
+                continue;
+            uint32 const low = guid.GetCounter();
+            if (bot->InBattleground())
+                _inRealBg.insert(low);
+            else if (_inRealBg.erase(low))
+                _leftBgAt[low] = now;
+        }
+        uint32 done = 0;
+        for (auto itr = _leftBgAt.begin(); itr != _leftBgAt.end() && done < settings.shopBotsPerTick;)
+        {
+            Player* bot = ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(itr->first));
+            if (!AfterBattlegroundStillDue(int64(itr->second), int64(now), SHOP_AFTER_BG_SECONDS) || !bot ||
+                !bot->IsInWorld())
+            {
+                if (bot)
+                    DiagLine(bot, "after battleground", "not free in time", nullptr, now);
+                itr = _leftBgAt.erase(itr);
+                continue;
+            }
+            if (BusyWhy(bot))
+            {
+                ++itr;  // not yet: the next check
+                continue;
+            }
+            ++done;
+            if (ShopPieces(bot, false, "after battleground"))
+                _nothingAt.erase(itr->first);
+            itr = _leftBgAt.erase(itr);
+        }
+        return done;
+    }
+
+    // What one visit saw, for the line of a bot that bought nothing.
+    struct ShopLook
+    {
+        uint32 offers = 0, affordable = 0, allowed = 0, upgrades = 0, usageRefused = 0;
+        uint32 refused[HONOR_OFFER_REFUSALS] = {};
+        float bestGain = 0.0f;
+        uint32 bestItem = 0;
+        bool noRoom = false;
+    };
+
+    // One line per bot looked at that bought nothing, with why, SHOP_DIAG_PER_MINUTE lines a minute at most.
+    void DiagLine(Player* bot, char const* when, char const* why, ShopLook const* look, time_t now)
+    {
+        if (!DiagLineAllowed(int64(now), _diagMinute, _diagWritten, SHOP_DIAG_PER_MINUTE))
             return;
+        if (!look)
+        {
+            LOG_INFO("playerbots.coa", "CoA World: honor shop: {} (level {}) nothing ({}): {}, {} honor", bot->GetName(),
+                     bot->GetLevel(), when, why, bot->GetHonorPoints());
+            return;
+        }
+        std::string refused;
+        for (int r = 0; r < HONOR_OFFER_REFUSALS; ++r)
+            if (look->refused[r])
+                refused += Acore::StringFormat(" {} {}", HonorOfferRefusalName(HonorOfferRefusal(r)), look->refused[r]);
+        LOG_INFO("playerbots.coa", "CoA World: honor shop: {} (level {}) nothing ({}): {}, {} honor, {} offers, {} affordable, "
+                 "refused:{}, {} allowed, {} with a gain, {} refused by item usage, best gain {:.1f} [{}]{}",
+                 bot->GetName(), bot->GetLevel(), when, why, bot->GetHonorPoints(), look->offers, look->affordable,
+                 refused.empty() ? " none" : refused, look->allowed, look->upgrades, look->usageRefused, look->bestGain,
+                 look->bestItem, look->noRoom ? ", bags full" : "");
+    }
+
+    // Up to ShopPieces pieces, the best upgrade first each time. True when one was bought. when: "round",
+    // "after battleground" or nullptr (BgSim's return), named in the diagnostic line of a bot that bought nothing.
+    bool ShopPieces(Player* bot, bool afterBgSim, char const* when = nullptr)
+    {
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (!botAI || !MayShopNow(bot->IsInWorld(), bot->IsAlive(), bot->IsInCombat(), bot->InBattleground() || bot->InArena(),
+                                  botAI->GetMaster() != nullptr))
+        {
+            if (when)
+                DiagLine(bot, when, botAI ? "busy or a player's master" : "no AI", nullptr, time(nullptr));
+            return false;
+        }
+        ShopLook look;
+        uint32 const honorBought = BuyUpTo(settings.shopPieces, [&]() { return Shop(bot, afterBgSim, &look); });
+        // The reputation shop in the same visit and budget (ShopPieces): one gold piece at most (GoldBuyAllowed).
+        bool const goldBought = settings.repShop && honorBought < settings.shopPieces && Shop(bot, afterBgSim, &look, true);
+        bool const bought = honorBought > 0 || goldBought;
+        if (!bought && when)
+            DiagLine(bot, when, "no upgrade bought", &look, time(nullptr));
+        return bought;
+    }
+
+    // One piece: what a player of this bot's side could buy and wear (HonorOfferAllowed), the best gain of the bot's
+    // stat weights per point of honor (gold: per gold coin) first, among the few best ones the first that the bot's own
+    // judgment calls an upgrade for its spec (ItemUsage: equip or replace, the EquipUpgradeThreshold of looting). Worn at
+    // once, in the slot its gain was measured against. gold: the reputation shop, at the vendor's price for the bot's
+    // reputation (GetReputationPriceDiscount), within GoldAffordable and GoldBuyAllowed, never a worn bind-on-equip epic
+    // given up for less (CoA Economie's WornBoeGuarded / BuyReplacesWorn).
+    bool Shop(Player* bot, bool afterBgSim, ShopLook* look, bool gold = false)
+    {
+        std::vector<Offer> const& offers = Offers();
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+        if (offers.empty() || !botAI)
+            return false;  // nothing sold today: the honor and the gold wait
+        time_t const now = time(nullptr);
+        if (gold)
+        {
+            auto last = _goldBoughtAt.find(bot->GetGUID().GetCounter());
+            if (!GoldBuyAllowed(int64(now), last == _goldBoughtAt.end() ? 0 : int64(last->second), settings.repShopBotDays,
+                                Day(now).goldPurchases, settings.repShopPerDay))
+                return false;
+        }
+        FactionTemplateEntry const* own = sFactionTemplateStore.LookupEntry(bot->GetFaction());
+        StatsWeightCalculator calc(bot);
+        std::vector<HonorPiece> pieces;
+        std::vector<Offer const*> pieceOffers;
+        std::vector<uint8> pieceSlots;
+        std::vector<uint32> piecePrices;  // gold: copper
+        if (look && !gold)
+            *look = ShopLook{ uint32(offers.size()) };
+        for (Offer const& offer : offers)
+        {
+            if ((offer.honor == 0) != gold)
+                continue;
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(offer.item);
+            if (!proto)
+                continue;
+            FactionTemplateEntry const* vendor = sFactionTemplateStore.LookupEntry(offer.vendorFaction);
+            uint32 price = 0;
+            if (gold)
+            {
+                price = uint32(std::floor(proto->BuyPrice * (vendor ? bot->GetReputationPriceDiscount(vendor) : 1.0f)));
+                if (!GoldAffordable(bot->GetMoney(), price, uint64(settings.repShopGoldFloor) * GOLD,
+                                    settings.repShopMaxPercent))
+                    continue;
+            }
+            else if (offer.honor > bot->GetHonorPoints())
+                continue;
+            if (look)
+                ++look->affordable;
+            if (!OfferLevelAllowed(proto->RequiredLevel, bot->GetLevel()))
+            {
+                if (look)
+                    ++look->refused[HONOR_OFFER_USE];
+                continue;
+            }
+            uint8 const slot = botAI->FindEquipSlot(proto, NULL_SLOT, true);
+            uint16 equipDest = 0;
+            HonorOfferFacts const facts{ own && vendor && !vendor->IsHostileTo(*own), proto->RequiredHonorRank != 0,
+                                         bot->CanUseItem(proto) == EQUIP_ERR_OK,
+                                         !proto->RequiredReputationFaction ||
+                                             uint32(bot->GetReputationRank(proto->RequiredReputationFaction)) >=
+                                                 proto->RequiredReputationRank,
+                                         bot->HasItemCount(offer.item, 1, true), slot != NULL_SLOT,
+                                         slot != NULL_SLOT &&
+                                             bot->CanEquipNewItem(slot, equipDest, offer.item, true) == EQUIP_ERR_OK };
+            HonorOfferRefusal const refusal = HonorOfferRefused(facts);
+            if (refusal != HONOR_OFFER_OK)
+            {
+                if (look)
+                    ++look->refused[refusal];
+                continue;
+            }
+            Item* worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            float const wornScore = worn ? calc.CalculateItem(worn->GetEntry(), worn->GetItemRandomPropertyId()) : 0.0f;
+            float const gain = calc.CalculateItem(offer.item) - wornScore;
+            if (gold && worn && wornScore > 0.0f)
+            {
+                ItemTemplate const* wornProto = worn->GetTemplate();
+                bool const guarded = CoaEconomyRules::WornBoeGuarded(wornProto->Bonding == BIND_WHEN_EQUIPPED,
+                                                                     worn->IsSoulBound(), wornProto->Quality, proto->Quality);
+                if (!CoaEconomyRules::BuyReplacesWorn(guarded, gain * 100.0f / wornScore))
+                    continue;
+            }
+            pieces.push_back({ gold ? std::max<uint32>(1, price / GOLD) : offer.honor, gain });
+            pieceOffers.push_back(&offer);
+            pieceSlots.push_back(slot);
+            piecePrices.push_back(price);
+            if (look)
+            {
+                ++look->allowed;
+                if (gain > 0.0f)
+                    ++look->upgrades;
+                if (gain > look->bestGain)
+                {
+                    look->bestGain = gain;
+                    look->bestItem = offer.item;
+                }
+            }
+        }
+        // Gold: one piece a visit at most (GoldBuyAllowed's pace), so the budget is the affordable ones already kept.
+        int const pick = PickHonorPiece(pieces, gold ? UINT32_MAX : bot->GetHonorPoints(), SHOP_USAGE_CHECKS, [&](int i)
+        {
+            ItemUsage const usage = botAI->GetAiObjectContext()
+                                        ->GetValue<ItemUsage>("item usage", std::to_string(pieceOffers[i]->item))
+                                        ->Get();
+            bool const up = usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE;
+            if (!up && look)
+                ++look->usageRefused;
+            return up;
+        });
+        if (pick < 0)
+            return false;
+        Offer const* best = pieceOffers[pick];
         ItemPosCountVec dest;
         if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, best->item, 1) != EQUIP_ERR_OK)
-            return;
-        bot->ModifyHonorPoints(-int32(best->honor));
-        ++Day(time(nullptr)).purchases;
-        bot->StoreNewItem(dest, best->item, true);
-        LOG_DEBUG("playerbots.coa", "CoA World: {} bought item {} for {} honor", bot->GetName(), best->item, best->honor);
-        LogEvent("pvp", bot->GetName(), Acore::StringFormat("bought {} for {} honor",
-                                                             sObjectMgr->GetItemTemplate(best->item)->Name1, best->honor));
+        {
+            if (look)
+                look->noRoom = true;
+            return false;
+        }
+        Today& today = Day(now);
+        uint32 const honorBefore = bot->GetHonorPoints();
+        uint64 const moneyBefore = bot->GetMoney();
+        if (!gold)
+        {
+            bot->ModifyHonorPoints(-int32(best->honor));
+            ++(afterBgSim ? today.purchases : today.shopPurchases);
+        }
+        Item* item = bot->StoreNewItem(dest, best->item, true);
+        if (gold && !item)
+            return false;  // nothing made: nothing paid
+        // Worn at once, in the slot its gain was measured against: in the bag, the next purchase would score against
+        // the old piece and buy the same slot again.
+        bool worn = false;
+        if (item)
+        {
+            uint16 equipDest = 0;
+            if (bot->CanEquipItem(pieceSlots[pick], equipDest, item, true) == EQUIP_ERR_OK)
+            {
+                CoaMissionMgr::EquipItem(bot, item, pieceSlots[pick]);
+                worn = true;
+            }
+        }
+        if (gold)
+        {
+            // Worn or not bought (CoA Economie): an unbound piece left in the bag would go to the auction house. Paid
+            // only once worn.
+            if (!worn)
+            {
+                bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
+                return false;
+            }
+            bot->ModifyMoney(-int32(piecePrices[pick]));
+            ++today.goldPurchases;
+            _goldBoughtAt[bot->GetGUID().GetCounter()] = now;
+        }
+        // An honor purchase: detail 0; a gold one: the vendor's entry (the pace is read back from it after a restart).
+        CoaWorld::NoteItemOrigin(item, "vendor", gold ? best->vendor : 0);
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(best->item);
+        if (gold)
+        {
+            LOG_INFO("playerbots.coa", "CoA World: reputation shop: {} (level {}) bought {} [{}] ilvl {} for {}g {}s from {} ({}g -> {}g), gain {:.1f}, {}",
+                     bot->GetName(), bot->GetLevel(), best->item, proto->Name1, proto->ItemLevel, piecePrices[pick] / GOLD,
+                     piecePrices[pick] % GOLD / SILVER, best->vendor, moneyBefore / GOLD, bot->GetMoney() / GOLD,
+                     pieces[pick].gain, worn ? "worn" : "kept");
+            LogEvent("pve", bot->GetName(), Acore::StringFormat("bought {} for {} gold", proto->Name1, piecePrices[pick] / GOLD));
+            return true;
+        }
+        LOG_INFO("playerbots.coa", "CoA World: honor shop: {} (level {}) bought {} [{}] ilvl {} for {} honor ({} -> {}), gain {:.1f}, {}",
+                 bot->GetName(), bot->GetLevel(), best->item, proto->Name1, proto->ItemLevel, best->honor, honorBefore,
+                 bot->GetHonorPoints(), pieces[pick].gain, worn ? "worn" : "kept");
+        LogEvent("pvp", bot->GetName(), Acore::StringFormat("bought {} for {} honor", proto->Name1, best->honor));
+        return true;
     }
 
 public:
@@ -489,7 +913,7 @@ public:
         return "{\"running\":" + running + "],\"today\":{\"since\":" + std::to_string(t.since) + ",\"matches\":" +
                std::to_string(t.matches) + ",\"allianceWins\":" + std::to_string(t.wins[0]) + ",\"hordeWins\":" +
                std::to_string(t.wins[1]) + ",\"honor\":" + std::to_string(t.honor) + ",\"purchases\":" +
-               std::to_string(t.purchases) + "},\"last\":" + last + "]}";
+               std::to_string(t.purchases) + ",\"shopPurchases\":" + std::to_string(t.shopPurchases) + "},\"last\":" + last + "]}";
     }
 
 private:
@@ -497,6 +921,8 @@ private:
     {
         int64 since = 0;
         uint32 matches = 0, wins[2] = { 0, 0 }, honor = 0, purchases = 0;
+        uint32 shopPurchases = 0;  // the rounds' purchases (honor of real battlegrounds), apart from BgSim's
+        uint32 goldPurchases = 0;  // the reputation shop's (RepShopPerDay at most)
     };
     struct Done
     {
@@ -533,6 +959,27 @@ private:
     std::unordered_map<uint32, uint32> _lastWinDay;
     std::vector<Offer> _offers;
     bool _offersRead = false;
+    struct NothingAt
+    {
+        uint32 honor;
+        uint32 level;
+        time_t at;
+    };
+    std::unordered_map<uint32, NothingAt> _nothingAt;  // bot -> when nothing was worth buying
+    std::deque<ObjectGuid> _shopQueue;              // this round's bots still to shop
+    struct Round
+    {
+        time_t start = 0;
+        uint32 queued = 0, busy = 0, looked = 0, bought = 0;
+    };
+    Round _round;                                   // counted for the round's closing line
+    std::unordered_map<uint32, time_t> _goldBoughtAt;  // bot -> its last gold piece (read back at the first shop)
+    std::unordered_set<uint32> _skipped;            // bots skipped as busy this round: first in the next one
+    std::unordered_set<uint32> _inRealBg;          // random bots seen in a real battleground at the last check
+    std::unordered_map<uint32, time_t> _leftBgAt;   // bot -> when it left a real battleground, still to shop
+    int64 _diagMinute = 0;
+    uint32 _diagWritten = 0;
+    time_t _nextShopRound = 0;
     time_t _nextStart = 0;
     uint32 _timer = 0;
 };
@@ -547,6 +994,14 @@ void LoadSettings()
     settings.botCooldownMinutes = sConfigMgr->GetOption<uint32>(key("BotCooldownMinutes"), 60, false);
     settings.shop = sConfigMgr->GetOption<bool>(key("Shop"), true, false);
     settings.announce = sConfigMgr->GetOption<bool>(key("Announce"), true, false);
+    settings.shopEveryMinutes = sConfigMgr->GetOption<uint32>(key("ShopEveryMinutes"), 20, false);
+    settings.shopPieces = std::clamp<uint32>(sConfigMgr->GetOption<uint32>(key("ShopPieces"), 3, false), 1, 17);
+    settings.shopBotsPerTick = std::clamp<uint32>(sConfigMgr->GetOption<uint32>(key("ShopBotsPerTick"), 4, false), 1, 50);
+    settings.repShop = sConfigMgr->GetOption<bool>(key("RepShop"), true, false);
+    settings.repShopGoldFloor = sConfigMgr->GetOption<uint32>(key("RepShopGoldFloor"), 100, false);
+    settings.repShopMaxPercent = std::clamp<uint32>(sConfigMgr->GetOption<uint32>(key("RepShopMaxPercent"), 50, false), 1, 100);
+    settings.repShopBotDays = sConfigMgr->GetOption<uint32>(key("RepShopBotDays"), 7, false);
+    settings.repShopPerDay = sConfigMgr->GetOption<uint32>(key("RepShopPerDay"), 20, false);
 }
 
 class CoaWorldBgSimWorldScript : public WorldScript

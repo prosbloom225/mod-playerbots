@@ -10,6 +10,8 @@
 #include "CoaBotWhy.h"
 #include "CoaDungeonClearLink.h"
 #include "CoaLive.h"
+#include "CoaLiveMind.h"
+#include "CoaMind.h"
 #include "CoaMoveAudit.h"
 #include "CoaPathProbe.h"
 #include "CoaQuietAchievements.h"
@@ -22,4 +24,6 @@ void AddCoaLiveScripts()
     AddSC_coa_move_audit();
     AddSC_coa_dungeon_clear_link();
     AddSC_coa_bot_why();
+    AddSC_coa_mind();
+    AddSC_coa_live_mind();
 }

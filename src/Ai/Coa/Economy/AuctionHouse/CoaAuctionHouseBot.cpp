@@ -30,6 +30,8 @@
 #include "CoaLaunchCurve.h"
 #include "CoaEconomyRules.h"
 #include "CoaSellable.h"
+#include "CoaProfessions.h"
+#include "CoaItemTrail.h"
 #include "AuctionHouseSearcher.h"
 #include "AccountMgr.h"
 #include "CharacterCache.h"
@@ -1179,6 +1181,10 @@ void AuctionHouseBot::PopulateItemCandidatesAndProportions()
                 }
             }
         }
+
+        // CoA 3.3.1: no item only Inscription or Jewelcrafting gives (the world's own stay).
+        if (CoaEconomy::Professions::IsRetiredItem(&itr->second))
+            continue;
 
         // Disabled items by Id
         if (DisabledItems.find(itr->second.ItemId) != DisabledItems.end())
@@ -2673,6 +2679,8 @@ void AuctionHouseBot::AddNewAuctionBuyerBotBid(std::vector<Player*> AHBPlayers, 
             auction->bid = price;
 
             // Send mails to buyer & seller
+            // 3.4: the house buys without the core's hook: its purchase of a bot's followed piece is noted here.
+            CoaEconomy::ItemTrail::NoteAuction(auction, CoaItemTrailRules::Step::Sold, price, "ahbot");
             sAuctionMgr->SendAuctionSuccessfulMail(auction, trans);
             sAuctionMgr->SendAuctionWonMail(auction, trans);
             auction->DeleteFromDB(trans);

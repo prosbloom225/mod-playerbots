@@ -13,12 +13,117 @@ int main()
     assert(!WantsVendor(true, 90, 70, false));
     assert(!WantsVendor(false, 100, 70, true));
 
+    // 3.4.1, a player's gift: the window opens for a random bot with trading on, out of combat and instances.
+    assert(GiftWindowOpens(true, true, false, false));
+    assert(!GiftWindowOpens(false, true, false, false));  // not a random bot (an alt, an addclass bot)
+    assert(!GiftWindowOpens(true, false, false, false));  // EnableRandomBotTrading = 0
+    assert(!GiftWindowOpens(true, true, true, false));    // in combat
+    assert(!GiftWindowOpens(true, true, false, true));    // battleground, arena, dungeon, raid
+    // Accepted only when the bot gives nothing and gets something.
+    assert(GiftTradeAccepted(0, 0, 1, 0) && GiftTradeAccepted(0, 0, 0, 5) && GiftTradeAccepted(0, 0, 6, 100000));
+    assert(!GiftTradeAccepted(1, 0, 1, 0));   // an item on the bot's side
+    assert(!GiftTradeAccepted(0, 1, 6, 0));   // a copper on the bot's side
+    assert(!GiftTradeAccepted(0, 0, 0, 0));   // nothing given
+    // 3.4.2: the trade statuses wait outside the engine's queue, 16 at most; the trace line.
+    assert(TradeStatusQueued(0) && TradeStatusQueued(15) && !TradeStatusQueued(16) && !TradeStatusQueued(99));
+    assert(TradeTraceText(1, true) == "status=1 action=ok" && TradeTraceText(4, false) == "status=4 action=no");
+    // One window per player every 10 seconds, whatever the bot.
+    {
+        GiftPace pace;
+        assert(pace.Take(7, 1000) && !pace.Take(7, 1005) && !pace.Take(7, 1009) && pace.Take(7, 1010));
+        assert(pace.Take(8, 1010));            // another player: its own pace
+        assert(GiftPace().Take(7, 0));        // a clock at 0 still stamps (0 is "never")
+        GiftPace zero;
+        assert(zero.Take(9, 0) && !zero.Take(9, 5));
+        GiftPace many;                         // the table never grows past 4096 players
+        for (std::uint64_t i = 0; i < 5000; ++i)
+            assert(many.Take(i, 50));
+    }
+
+    // 3.4 final 8, the house's buy: a worn bound LQE rare or epic gives way to a lower quality only at 15 % or more.
+    assert(WornBoeGuarded(true, true, 4, 2) && WornBoeGuarded(true, true, 3, 2) && WornBoeGuarded(true, true, 4, 3));
+    assert(!WornBoeGuarded(true, true, 4, 4) && !WornBoeGuarded(true, true, 3, 4));  // same or better quality: as before
+    assert(!WornBoeGuarded(false, true, 4, 2));  // bound when picked up
+    assert(!WornBoeGuarded(true, true, 2, 1) && !WornBoeGuarded(true, true, 6, 2));
+    assert(!BuyReplacesWorn(true, 5.0f) && !BuyReplacesWorn(true, 14.9f) && BuyReplacesWorn(true, 15.0f));
+    assert(BuyReplacesWorn(false, 0.1f));        // not guarded: any gain
+    // 3.4 final 8, the green pieces bound when equipped (not bound yet).
+    assert(GreenBoe(true, false, 2));
+    assert(!GreenBoe(true, true, 2) && !GreenBoe(false, false, 2) && !GreenBoe(true, false, 1) && !GreenBoe(true, false, 3));
+    // a) A bag refresh keeps a green one, the protected ones, and still throws the rest away.
+    assert(RefreshKeepsBoe(true, false, 2) && RefreshKeepsBoe(true, false, 3) && RefreshKeepsBoe(true, false, 4));
+    assert(!RefreshKeepsBoe(true, true, 2));   // bound: worn once, no longer worth the house
+    assert(!RefreshKeepsBoe(false, false, 2)); // bound when picked up, or no bond
+    assert(!RefreshKeepsBoe(true, false, 1) && !RefreshKeepsBoe(false, false, 0) && !RefreshKeepsBoe(true, false, 6));
+    // b) A listing turn: the protected ones, then the green ones, then the rest.
+    assert(ListingPasses == 3);
+    assert(ListingPass(true, false) == 0 && ListingPass(false, true) == 1 && ListingPass(false, false) == 2);
+    assert(ListingPass(false, true) < ListingPass(false, false));
+    // c) At a vendor with full bags the green ones go last, only as many as needed to fall under 95 %.
+    assert(GreenBoeToVendor(96, 100, 0, 5) == 2);   // 96 used: 2 greens bring it to 94
+    assert(GreenBoeToVendor(96, 100, 3, 5) == 0);   // the rest sold already brings it to 93
+    assert(GreenBoeToVendor(100, 100, 2, 3) == 3);  // still full after the rest: every green, no more
+    assert(GreenBoeToVendor(95, 100, 0, 1) == 1);
+    assert(GreenBoeToVendor(94, 100, 0, 4) == 0);   // under 95 % already: none
+    assert(GreenBoeToVendor(40, 40, 0, 10) == 3);   // 40 slots: under 95 % means 37 used or fewer (37 * 100 / 40 = 92)
+    assert(GreenBoeToVendor(50, 0, 0, 5) == 0 && GreenBoeToVendor(50, 50, 0, 0) == 0);
+    // c) and it never reopens the vendor loop: with the house on, a green one is still a vendor's only at 95 %.
+    assert(!SellsAtVendor(false, true, true, 94, 2, false) && SellsAtVendor(false, true, true, 95, 2, false));
+
+    // 3.4 fix, the vendor loop: canSell is what the sale would take (SellsAtVendor). Bags at 90 % of auction loot
+    // only, with the bots' house on: the vendor takes none of it, so the bot no longer wants a vendor.
+    {
+        bool const canSell = SellsAtVendor(false, true, true, 90, 1, false) || SellsAtVendor(false, true, true, 90, 3);
+        assert(!canSell && !WantsVendor(true, 90, 70, canSell));
+        // A protected bind-on-equip piece never makes a vendor wanted, even at 99 %.
+        assert(!WantsVendor(true, 99, 70, SellsAtVendor(true, true, true, 99, 4, true)));
+        // At 95 % the common auction loot goes to the vendor: wanted again, the bags never stay stuck there.
+        assert(WantsVendor(true, 95, 70, SellsAtVendor(false, true, true, 95, 2, false)));
+        // Vendor trash is wanted as before.
+        assert(WantsVendor(true, 80, 70, SellsAtVendor(true, false, true, 80, 0, false)));
+    }
+    // A vendor stop that sold nothing holds the next one off for 30 minutes.
+    assert(EmptyVendorWaitSeconds == 1800);
+    assert(!VendorVisitWaits(0, 5000, EmptyVendorWaitSeconds));     // no such stop
+    assert(VendorVisitWaits(1000, 1000, EmptyVendorWaitSeconds));
+    assert(VendorVisitWaits(1000, 2799, EmptyVendorWaitSeconds));
+    assert(!VendorVisitWaits(1000, 2800, EmptyVendorWaitSeconds));  // 30 min later: wanted again
+    assert(!VendorVisitWaits(5000, 1000, EmptyVendorWaitSeconds));  // a clock gone back never holds it
+    // A full auctioneer queue: tried again 5 minutes later, whatever the visit cooldown.
+    {
+        std::uint32_t const cooldown = 45 * 60, now = 100000;
+        std::uint32_t const last = QueueFullVisitStamp(now, cooldown, QueueFullRetrySeconds);
+        assert(now < last + cooldown && now + QueueFullRetrySeconds - 1 < last + cooldown);
+        assert(!(now + QueueFullRetrySeconds < last + cooldown));
+        assert(QueueFullVisitStamp(now, 60, QueueFullRetrySeconds) == now);  // cooldown shorter than the retry
+        assert(QueueFullVisitStamp(10, cooldown, QueueFullRetrySeconds) == 1);  // never 0
+    }
+
     // Vendor goods always go; auction loot only without BotAuctions, or with bags 95 % full.
     assert(SellsAtVendor(true, false, true, 10));
     assert(SellsAtVendor(false, true, false, 10));
     assert(!SellsAtVendor(false, true, true, 94));
     assert(SellsAtVendor(false, true, true, 95));
     assert(!SellsAtVendor(false, false, false, 100));
+    // 3.4: full bags never send a rare or epic piece of auction loot to the vendor while bots use the house.
+    assert(SellsAtVendor(false, true, true, 95, 2));   // a green: still
+    assert(!SellsAtVendor(false, true, true, 99, 3));  // a rare: listed instead
+    assert(!SellsAtVendor(false, true, true, 100, 4)); // an epic
+    assert(SellsAtVendor(false, true, false, 10, 4));  // no BotAuctions: the vendor, as before
+    assert(SellsAtVendor(true, false, true, 10, 4));   // a vendor good (a soulbound epic it wore): the vendor
+    // 3.4, the user's rule: a rare or epic bound when equipped, not bound yet, never goes to a vendor.
+    assert(ProtectedBoe(true, false, 4) && ProtectedBoe(true, false, 3));
+    assert(!ProtectedBoe(true, false, 2));                  // a green: as before
+    assert(!ProtectedBoe(true, true, 4));                   // worn once, bound: a vendor good
+    assert(!ProtectedBoe(false, false, 4));                 // bound when picked up: disenchanted or sold
+    assert(!ProtectedBoe(true, false, 6) && !ProtectedBoe(true, false, 7));  // collection, heirloom
+    assert(!SellsAtVendor(false, true, true, 100, 4, true));   // bots use the house: never, bags full or not
+    assert(!SellsAtVendor(true, false, true, 100, 4, true));   // whatever its usage
+    assert(SellsAtVendor(false, true, false, 70, 4, true));    // without BotAuctions the vendor is its only way out
+    // The listing turn: protected pieces first, 4 on top of the places; the rest within the places.
+    assert(TakesListingPlace(true, 0, 2, 2) && TakesListingPlace(true, 3, 2, 2) && !TakesListingPlace(true, 4, 0, 2));
+    assert(TakesListingPlace(false, 4, 1, 2) && !TakesListingPlace(false, 0, 2, 2));
+    assert(SellsAtVendor(false, true, false, 100, 4, false));
 
     // What a bot may list: no ammunition (Doomshot, quivers), no vendor good, no later expansion item
     // (Netherweave Bandage 21990: required level 58, item level 64), a consumable only when crafted.

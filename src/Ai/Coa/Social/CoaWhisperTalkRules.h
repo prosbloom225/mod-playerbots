@@ -31,6 +31,8 @@ struct Pair
     uint32_t limit = 0;          // answers before the excuse
     uint64_t silentUntilMs = 0;  // the excuse was given: no answer until then
     uint64_t howruMs = 0;        // the bot's last answer was a "how are you" (wh_howru), then; 0: it was not
+    uint64_t mindMs = 0;         // IA MIND+ took the player's last whisper to this bot, then; 0: never
+    uint64_t talkMs = 0;         // the last whisper of the player to this bot, whoever answered (TalkingNow)
 };
 
 enum class Step
@@ -87,10 +89,33 @@ inline std::string Answered(Pair& pair, std::string const& situation, uint64_t n
     return situation;
 }
 
+// IA MIND+ answered this player's whispers to this bot lately: the model serves the talk (its own turn limit and
+// summary), so no excuse and no silence (29/11: the bot left the player after 5 lines and was silent 40 min).
+inline bool MindServes(Pair const& pair, uint64_t nowMs) { return pair.mindMs && nowMs - pair.mindMs < RESET_MS; }
+
+// The model took the whisper: the talk starts again from zero, its silence is over.
+inline void MindAnswered(Pair& pair, uint64_t nowMs)
+{
+    pair.mindMs = nowMs;
+    pair.talkMs = nowMs;
+    pair.answers = 0;
+    pair.silentUntilMs = 0;
+}
+
+// A whisper that asks something done (a group, a guild, a place, a deal on the table) is never cut by the excuse.
+inline bool MayEscape(std::string const& intent, bool offerLive, bool mindServes)
+{
+    return !mindServes && !offerLive && intent != "group" && intent != "guild" && intent != "where";
+}
+
+// The player whispered to this bot lately: they talk in private, the bot does not greet them aloud meanwhile (29/11:
+// a /say "heya" in the middle of a whisper talk).
+inline bool TalkingNow(Pair const& pair, uint64_t nowMs) { return pair.talkMs && nowMs - pair.talkMs < RESET_MS; }
+
 // A pair that says nothing any more: its talk is over and its silence too.
 inline bool Stale(Pair const& pair, uint64_t nowMs)
 {
-    return nowMs >= pair.silentUntilMs && (!pair.lastMs || nowMs - pair.lastMs >= RESET_MS) &&
+    return nowMs >= pair.silentUntilMs && (!pair.lastMs || nowMs - pair.lastMs >= RESET_MS) && !TalkingNow(pair, nowMs) &&
            (!pair.howruMs || nowMs - pair.howruMs >= HOWRU_AGAIN_MS);
 }
 

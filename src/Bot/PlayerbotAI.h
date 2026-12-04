@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_PLAYERBOTAI_H
 #define PLAYERBOTS_PLAYERBOTAI_H
 
+#include "CoaAckHush.h"
 #include "CoaAltAddon.h"
 #include "CoaBotWhy.h"
 #include "Chat.h"
@@ -497,6 +498,9 @@ public:
     static std::string GetLocalizedGameObjectName(uint32 entry);
     bool TellMaster(std::ostringstream& stream, PlayerbotSecurityLevel securityLevel = PLAYERBOT_SECURITY_ALLOW_ALL);
     bool TellMaster(std::string const text, PlayerbotSecurityLevel securityLevel = PLAYERBOT_SECURITY_ALLOW_ALL);
+    // CoA Live (IA MIND+ answers the order in party chat): the next "Following"/"Staying" is not whispered, once.
+    void HushNextAck();
+    bool TakeAckHush();
     bool TellMasterNoFacing(std::ostringstream& stream,
                             PlayerbotSecurityLevel securityLevel = PLAYERBOT_SECURITY_ALLOW_ALL);
     bool TellMasterNoFacing(std::string const text,
@@ -649,6 +653,14 @@ public:
     NewRpgStatistic rpgStatistic;
     // CoA 3.2: what ".squidbots why" tells of the bot (its last move, where it stands still since when).
     CoaBotWhy::Trace coaWhy;
+    // CoaStranded (AiPlayerbot.CoaLive.StrandedMinutes): where the bot stands still since when (getMSTime, 0: unset).
+    struct CoaStrandedTrace
+    {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        uint32 mapId = 0;
+        uint32 sinceMs = 0;
+        uint32 checkMs = 0;
+    } coaStranded;
     std::unordered_set<uint32> lowPriorityQuest;
     time_t bgReleaseAttemptTime = 0;
     ForceRebuffState forceRebuff;
@@ -692,6 +704,10 @@ protected:
     // Chat reaches a bot from the thread of whoever spoke, often another map's; the bot hears it in its own update.
     std::mutex heardChatLock;
     std::vector<WorldPacket> heardChat;
+    // CoA Economy 3.4.2: the trade window's statuses, run at the bot's next update outside the engine's queue.
+    std::mutex coaTradeLock;
+    std::vector<WorldPacket> coaTradeStatus;
+    void CoaRunTradeStatus();
     PacketHandlingHelper botOutgoingPacketHandlers;
     PacketHandlingHelper masterIncomingPacketHandlers;
     PacketHandlingHelper masterOutgoingPacketHandlers;
@@ -704,6 +720,7 @@ protected:
     // to a master who turned bot whispers off.
     time_t lastCommandAt = 0;
     time_t lastMasterWakeAt = 0;
+    CoaAckHush::Token coaAckHush;  // CoA Live: the next follow/stay acknowledgment is not whispered (HushNextAck)
     void OnMasterCommand(std::string const& filtered, Player* fromPlayer);
     bool greeting = false;
     bool MasterWantsThis();
@@ -719,6 +736,7 @@ protected:
     uint32 coaCursedFormCheckedAt = 0;
     uint32 coaGearCheckedAt = 0;
     uint32 coaTeamTimer = 0;
+    uint32 coaTaxiFlightMs = 0;  // CoA 3.3.1: when the bot was last seen in a taxi flight (getMSTime), for its landing
 public:
     // CoA World (BotOnlyBgPace, Playerbots.cpp OnPlayerAfterUpdate): a bot-only battleground or arena, last checked
     // coaBgCheckMs ago, and the time its AI has waited.

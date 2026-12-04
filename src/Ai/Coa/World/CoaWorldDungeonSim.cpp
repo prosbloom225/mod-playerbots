@@ -24,6 +24,7 @@
  * test runs). World thread only. Config: AiPlayerbot.CoaWorld.DungeonSim.*, off by default.
  */
 
+#include "AscensionRaidReleasePolicy.h"
 #include "CoaQuietAchievements.h"
 #include "CoaWorldBots.h"
 #include "CoaWorldDungeonSimRules.h"
@@ -48,6 +49,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
 #include "World.h"
@@ -109,9 +111,43 @@ namespace
         uint32 durationSpreadPct = 25;
         uint32 xpPct = 100;
         bool announce = true;
+        uint32 heroicMinItemLevel = 52;  // a group of level 60 this well geared goes heroic (0: never)
+        uint32 mythicMinItemLevel = 61;  // and mythic from here (0: never)
+        bool reputation = true;          // the bosses' reputation on kill, as a real run gives it
     };
 
     Settings settings;
+
+    // With the normal loot alone, level 60 bots stop at item level 57 and never see an epic. A group of 60 with the
+    // gear for it goes heroic, then mythic, and the bosses' loot is the heroic (difficulty_entry_1) or mythic
+    // (difficulty_entry_2) one of the world DB: epics of item level 61 and 64 in the 60 dungeons.
+    using namespace CoaWorldDungeonSimRules;
+    char const* const SIM_TIER_NAMES[] = { "normal", "heroic", "mythic" };
+
+    // The mean item level of the 15 pieces every character wears (an empty slot counts 0).
+    uint32 BotWornItemLevel(Player* bot)
+    {
+        static uint8 const SLOTS[SIM_WORN_SLOTS] = { EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_NECK, EQUIPMENT_SLOT_SHOULDERS,
+            EQUIPMENT_SLOT_BACK, EQUIPMENT_SLOT_CHEST, EQUIPMENT_SLOT_WRISTS, EQUIPMENT_SLOT_HANDS, EQUIPMENT_SLOT_WAIST,
+            EQUIPMENT_SLOT_LEGS, EQUIPMENT_SLOT_FEET, EQUIPMENT_SLOT_FINGER1, EQUIPMENT_SLOT_FINGER2,
+            EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2, EQUIPMENT_SLOT_MAINHAND };
+        uint32 sum = 0;
+        for (uint8 slot : SLOTS)
+            if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                sum += item->GetTemplate()->ItemLevel;
+        return WornItemLevel(sum);
+    }
+
+    SimTier BotGroupTier(std::vector<Player*> const& group)
+    {
+        std::vector<TierMember> members;
+        for (Player* bot : group)
+            members.push_back({ bot->GetLevel(), BotWornItemLevel(bot) });
+        uint32 const stage = RaidRelease::ReleasedStage();
+        return ReleasedTier(GroupTier(members, settings.heroicMinItemLevel, settings.mythicMinItemLevel),
+                            RaidRelease::IsDungeonDifficultyReleased(RaidRelease::DungeonDifficultyHeroic, stage),
+                            RaidRelease::IsDungeonDifficultyReleased(RaidRelease::DungeonDifficultyMythic, stage));
+    }
 
     constexpr char const* PREFIX = "AiPlayerbot.CoaWorld.DungeonSim.";
     constexpr uint32 CHECK_MS = 30 * IN_MILLISECONDS;
@@ -153,6 +189,7 @@ namespace
         std::vector<uint32> killed;
         std::unordered_map<ObjectGuid, Reward> rewards;
         uint32 level = 0;  // the group's mean level
+        SimTier tier = SIM_NORMAL;
         time_t startedAt = 0, enteredAt = 0, insideUntil = 0;
 
         uint32 Owner() const { return BOT_OWNER_DUNGEON_SIM_BASE + id; }
@@ -304,6 +341,12 @@ namespace
                 if (!only || &d == only)
                     order.push_back(&d);
             std::shuffle(order.begin(), order.end(), std::mt19937(urand(0, 0x7FFFFFFF)));
+            std::vector<Player*> freeAtTier;
+            for (Player* bot : free)
+                if (bot->GetLevel() >= SIM_TIER_LEVEL)
+                    freeAtTier.push_back(bot);
+            if (TierFirstWanted(uint32(freeAtTier.size())) && !PickRoles(freeAtTier, IsTankBot, IsHealBot).empty())
+                TierFirst(order, [](DungeonDef const* d) { return uint32(d->maxLevel); });
 
             for (DungeonDef const* dungeon : order)
             {
@@ -328,6 +371,7 @@ namespace
                 for (Player* bot : group)
                     run.level += bot->GetLevel();
                 run.level /= uint32(group.size());
+                run.tier = BotGroupTier(group);
 
                 BorrowRequest request;
                 request.mapId = entrance.GetMapId();
@@ -348,8 +392,8 @@ namespace
                 if (settings.announce)
                     Announce(run, group.front());
 
-                LOG_INFO("playerbots.coa", "CoA World: simulated {} run for {} ({} bots gathering)", dungeon->name,
-                    team == TEAM_ALLIANCE ? "the Alliance" : "the Horde", run.members.size());
+                LOG_INFO("playerbots.coa", "CoA World: simulated {} run ({}) for {} ({} bots gathering)", dungeon->name,
+                    SIM_TIER_NAMES[run.tier], team == TEAM_ALLIANCE ? "the Alliance" : "the Horde", run.members.size());
                 _runs.push_back(std::move(run));
                 return true;
             }
@@ -373,28 +417,11 @@ namespace
                 float db = b->GetMapId() == entrance.GetMapId() ? b->GetExactDist(&entrance) : 1e9f;
                 return da < db;
             });
-
-            Player* tank = nullptr;
-            Player* healer = nullptr;
-            std::vector<Player*> others;
-            for (Player* bot : fit)
-            {
-                bool isTank = PlayerbotAI::IsTank(bot, true);
-                bool isHeal = PlayerbotAI::IsHeal(bot, true);
-                if (!tank && isTank)
-                    tank = bot;
-                else if (!healer && isHeal)
-                    healer = bot;
-                else if (!isTank && !isHeal && others.size() < 3)
-                    others.push_back(bot);
-            }
-            if (!tank || !healer || others.size() < 3)
-                return {};
-
-            std::vector<Player*> out = { tank, healer };
-            out.insert(out.end(), others.begin(), others.end());
-            return out;
+            return PickTierGroup(fit, [](Player* bot) { return uint32(bot->GetLevel()); }, IsTankBot, IsHealBot);
         }
+
+        static bool IsTankBot(Player* bot) { return PlayerbotAI::IsTank(bot, true); }
+        static bool IsHealBot(Player* bot) { return PlayerbotAI::IsHeal(bot, true); }
 
         // (Lines to move to IA MIND's phrase bank.)
         void Announce(Run const& run, Player* leader)
@@ -468,7 +495,9 @@ namespace
         // Those at the door go in, and those still on their way when time is up if nobody sees them.
         void Enter(Run& run, time_t now)
         {
-            uint32 minutes = std::max<uint32>(5, run.dungeon->medianMinutes * settings.durationPct / 100);
+            // Heroic and mythic take longer than the normal clear the median was measured on.
+            uint32 const tierPct = TierDurationPct(run.tier);
+            uint32 minutes = std::max<uint32>(5, run.dungeon->medianMinutes * settings.durationPct / 100 * tierPct / 100);
             int32 spread = int32(minutes * settings.durationSpreadPct / 100);
             minutes = uint32(std::max<int32>(5, int32(minutes) + irand(-spread, spread)));
 
@@ -539,9 +568,10 @@ namespace
                     if (bot->IsInWorld() && !bot->IsBeingTeleported())
                         back.push_back(bot);
 
-            if (!run.rolled && !back.empty())
+            if (!run.rolled && RollNow(uint32(back.size()), uint32(run.members.size()), int64(now),
+                                       int64(run.until) - int64(RETURN_WAIT_SECONDS)))
             {
-                Roll(run, back.front());
+                Roll(run, back);
                 Record(run, now);
             }
 
@@ -562,14 +592,21 @@ namespace
             if (everyone || now >= run.until)
             {
                 for (ObjectGuid const& guid : run.members)
+                {
                     _cooldown[guid.GetCounter()] = now + settings.botCooldownMinutes * MINUTE;
+                    auto itr = run.rewards.find(guid);
+                    if (sPlayerbotAIConfig.coaSelfFoundRollLog && (itr == run.rewards.end() || !itr->second.given))
+                        LOG_INFO("playerbots.loot", "dungeon sim: not given to {} ({}): not back before the end of the return",
+                                 guid.GetCounter(), run.dungeon->name);
+                }
                 return false;
             }
             return true;
         }
 
-        void Roll(Run& run, Player* holder)
+        void Roll(Run& run, std::vector<Player*> const& back)
         {
+            Player* holder = back.front();
             run.rolled = true;
             ContentLevels content = GetContentLevelsForMapAndZone(run.dungeon->mapId, 0);
             uint32 money = 0;
@@ -581,6 +618,11 @@ namespace
                 CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(entry);
                 if (!cInfo)
                     continue;
+                // The heroic or mythic boss, with its own loot, when the world DB has it.
+                if (run.tier != SIM_NORMAL && cInfo->DifficultyEntry[run.tier - 1])
+                    if (CreatureTemplate const* tiered = sObjectMgr->GetCreatureTemplate(cInfo->DifficultyEntry[run.tier - 1]))
+                        if (tiered->lootid)
+                            cInfo = tiered;
                 bossLevelSum += cInfo->maxlevel;
                 money += urand(cInfo->mingold, std::max(cInfo->mingold, cInfo->maxgold));
                 if (!cInfo->lootid)
@@ -608,30 +650,47 @@ namespace
                 reward.xp = perKill * kills * 5 / share * settings.xpPct / 100;
             }
 
-            // Each piece to one member, as the rolls would have done: a member it is an upgrade for when there is one
-            // (3.1.8, the user's go of 20/11: it was always a member at random), else any member.
+            // Each piece to one member, as the rolls would have done (LootWinners): a member it is an upgrade for, else
+            // one who can wear it, else any; the fewest pieces of this run first (3.1.8: it was always a member at
+            // random; G3 of 3 December: three heroic epics to the same bot).
             for (auto const& item : items)
             {
-                std::vector<ObjectGuid> wanting;
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.first);
+                std::vector<LootCandidate> candidates;
+                uint32 wanting = 0;
                 for (ObjectGuid const& guid : run.members)
-                    if (Player* member = ObjectAccessor::FindPlayer(guid))
+                {
+                    LootCandidate c{ false, false, uint32(run.rewards[guid].items.size()), false };
+                    c.back = std::any_of(back.begin(), back.end(), [&guid](Player* b) { return b->GetGUID() == guid; });
+                    if (Player* member = c.back ? ObjectAccessor::FindPlayer(guid) : nullptr)
+                    {
                         if (PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member))
                         {
                             ItemUsage const usage = memberAI->GetAiObjectContext()
                                                         ->GetValue<ItemUsage>("item usage", std::to_string(item.first))
                                                         ->Get();
-                            if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
-                                wanting.push_back(guid);
+                            c.wants = usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE;
                         }
-                ObjectGuid const winner = !wanting.empty() ? wanting[urand(0, wanting.size() - 1)]
-                                                           : run.members[urand(0, run.members.size() - 1)];
+                        c.canWear = proto && proto->InventoryType != INVTYPE_NON_EQUIP &&
+                                    (!proto->GetSkill() || member->GetSkillValue(proto->GetSkill())) &&
+                                    member->BotCanUseItem(proto) == EQUIP_ERR_OK;
+                    }
+                    wanting += c.wants ? 1 : 0;
+                    candidates.push_back(c);
+                }
+                std::vector<size_t> const winners = LootWinners(candidates);
+                if (winners.empty())
+                    continue;  // nobody back: never, the roll waits for one (RollNow)
+                size_t const pick = winners[urand(0, winners.size() - 1)];
+                ObjectGuid const winner = run.members[pick];
                 run.rewards[winner].items.push_back(item);
                 if (sPlayerbotAIConfig.coaSelfFoundRollLog)
                 {
                     Player* member = ObjectAccessor::FindPlayer(winner);
                     LOG_INFO("playerbots.loot", "dungeon sim: item {} to {} ({}, {} member(s) wanted it)", item.first,
                              member ? member->GetName() : std::to_string(winner.GetCounter()),
-                             wanting.empty() ? "at random" : "an upgrade", wanting.size());
+                             wanting ? "an upgrade" : candidates[pick].canWear ? "at random, can wear it" : "at random",
+                             wanting);
                 }
             }
         }
@@ -649,7 +708,7 @@ namespace
                 items += uint32(reward.items.size());
             _today.items += items;
             _last.push_front({ run.dungeon, uint32(run.members.size()), uint32(run.insideUntil - run.enteredAt),
-                               uint32(run.killed.size()), run.level, now });
+                               uint32(run.killed.size()), run.level, now, run.tier });
             if (_last.size() > 8)
                 _last.pop_back();
         }
@@ -668,7 +727,8 @@ namespace
                 running += std::string(running.size() > 1 ? "," : "") + "{\"dungeon\":" + std::to_string(run.dungeon->mapId) +
                            ",\"dungeonName\":" + Quote(run.dungeon->name) +
                            ",\"faction\":" + (run.team == TEAM_ALLIANCE ? "\"alliance\"" : "\"horde\"") +
-                           ",\"level\":" + std::to_string(run.level) + ",\"bots\":" + std::to_string(run.members.size()) +
+                           ",\"level\":" + std::to_string(run.level) + ",\"tier\":\"" + SIM_TIER_NAMES[run.tier] + "\"" +
+                           ",\"bots\":" + std::to_string(run.members.size()) +
                            ",\"phase\":\"" + phase + "\",\"startedAt\":" + std::to_string(int64(run.startedAt)) +
                            ",\"endsAt\":" + CoaWorldStateRules::DateOrNull(ends) + ",\"bosses\":" + std::to_string(run.killed.size()) + "}";
             }
@@ -679,6 +739,7 @@ namespace
             for (Done const& d : _last)
                 last += std::string(last.size() > 1 ? "," : "") + "{\"dungeon\":" + std::to_string(d.dungeon->mapId) +
                         ",\"dungeonName\":" + Quote(d.dungeon->name) + ",\"level\":" + std::to_string(d.level) +
+                        ",\"tier\":\"" + SIM_TIER_NAMES[d.tier] + "\"" +
                         ",\"bots\":" + std::to_string(d.bots) +
                         ",\"durationS\":" + std::to_string(d.durationS) + ",\"bossesKilled\":" + std::to_string(d.bosses) +
                         ",\"at\":" + std::to_string(int64(d.at)) + "}";
@@ -699,6 +760,7 @@ namespace
             uint32 bots, durationS, bosses;
             uint32 level;  // the group's mean level
             time_t at;
+            SimTier tier;
         };
         Today _today;
         std::deque<Done> _last;
@@ -716,12 +778,66 @@ namespace
                 bot->GiveXP(reward.xp, nullptr);
             if (reward.money)
                 bot->ModifyMoney(int32(reward.money));
+            uint32 stored = 0;
             for (auto const& [itemId, count] : reward.items)
             {
                 ItemPosCountVec dest;
                 if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count) == EQUIP_ERR_OK)
+                {
                     CoaWorld::NoteItemOrigin(bot->StoreNewItem(dest, itemId, true), "dungeonsim", run.dungeon->mapId);
+                    ++stored;
+                }
             }
+            std::string reputation;
+            if (settings.reputation)
+                reputation = GiveReputation(run, bot);
+            // What each member got, as it got it (gear60 bench G6: the reputation of a heroic run seen on one member
+            // of five, the others' pieces not in their bags; this line tells a lost reward from a member not back).
+            if (sPlayerbotAIConfig.coaSelfFoundRollLog)
+                LOG_INFO("playerbots.loot", "dungeon sim: given to {} ({} {}): {} of {} piece(s) stored, reputation{}",
+                         bot->GetName(), run.dungeon->name, SIM_TIER_NAMES[run.tier], stored, reward.items.size(),
+                         reputation.empty() ? std::string(" none") : reputation);
+        }
+
+        // The reputation the bosses killed give on kill (creature_onkill_reputation of the normal boss), as
+        // Player::RewardReputation gives it: the core's gain for the boss's level, up to the row's cap. The Argent
+        // Dawn of Stratholme and Scholomance, the factions of the raids later: the way to the reputation vendors'
+        // epics. Bosses only: the trash of a real run gives more.
+        // Returns what it gave, " faction +gain (before->after)" for each part, for the log.
+        std::string GiveReputation(Run const& run, Player* bot)
+        {
+            std::string given;
+            bool const alliance = bot->GetTeamId(true) == TEAM_ALLIANCE;
+            for (uint32 entry : run.killed)
+            {
+                CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(entry);
+                ReputationOnKillEntry const* rep = sObjectMgr->GetReputationOnKilEntry(entry);
+                if (!cInfo || !rep)
+                    continue;
+                struct Part
+                {
+                    uint32 faction, cap;
+                    float value;
+                    bool second;
+                };
+                Part const parts[] = { { rep->RepFaction1, rep->ReputationMaxCap1, rep->RepValue1, false },
+                                       { rep->RepFaction2, rep->ReputationMaxCap2, rep->RepValue2, true } };
+                for (Part const& part : parts)
+                {
+                    if (!part.faction || !OnKillFactionFor(rep->TeamDependent, part.second, alliance))
+                        continue;
+                    FactionEntry const* faction = sFactionStore.LookupEntry(part.faction);
+                    if (!faction)
+                        continue;
+                    float const gain = bot->CalculateReputationGain(REPUTATION_SOURCE_KILL, cInfo->maxlevel, part.value,
+                                                                    int32(part.faction));
+                    int32 const before = bot->GetReputationMgr().GetReputation(faction);
+                    bot->GetReputationMgr().ModifyReputation(faction, gain, false, static_cast<ReputationRank>(part.cap));
+                    given += Acore::StringFormat(" {} {:+.0f} ({}->{})", part.faction, gain, before,
+                                                 bot->GetReputationMgr().GetReputation(faction));
+                }
+            }
+            return given;
         }
 
         // One word on the way out: pleased with a good drop, tired otherwise. To guild chat when the
@@ -788,6 +904,9 @@ namespace
         settings.durationSpreadPct = std::min<uint32>(90, sConfigMgr->GetOption<uint32>(key("DurationSpreadPct"), 25, false));
         settings.xpPct = std::min<uint32>(1000, sConfigMgr->GetOption<uint32>(key("XpPct"), 100, false));
         settings.announce = sConfigMgr->GetOption<bool>(key("Announce"), true, false);
+        settings.heroicMinItemLevel = sConfigMgr->GetOption<uint32>(key("HeroicMinItemLevel"), 52, false);
+        settings.mythicMinItemLevel = sConfigMgr->GetOption<uint32>(key("MythicMinItemLevel"), 61, false);
+        settings.reputation = sConfigMgr->GetOption<bool>(key("Reputation"), true, false);
     }
 
     DungeonDef const* FindDungeon(std::string name)

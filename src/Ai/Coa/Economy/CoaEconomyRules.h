@@ -235,10 +235,90 @@ inline float LaunchPriceFactor(float premium, float progress)
 // ---- Bots that trade (Rpg/CoaRpgTrade) ----
 
 // What goes to the vendor: vendor goods always; auction loot when bots do not use the auction house, or when the
-// bags are 95 % full.
-inline bool SellsAtVendor(bool vendorUsage, bool auctionUsage, bool botAuctionsOn, std::uint32_t bagUsedPercent)
+// bags are 95 % full. 3.4: never a rare or epic piece of auction loot while bots use the house: full bags do not send
+// a Bow of Searing Arrows to the vendor for 92 silver, the house lists it.
+// 3.4 (the user's rule): a rare or epic piece bound when equipped and not bound yet is worth gold at the house. While
+// bots use the house it never goes to a vendor, whatever the bags, and the house lists it first (ListsFirst); without
+// BotAuctions the vendor is its only way out, as before. A refresh of the bags never destroys it. Never the collection
+// or heirloom qualities (6, 7). A piece bound when picked up is not one (replaced by better: disenchanted by an
+// enchanter, else sold).
+inline bool ProtectedBoe(bool bindOnEquip, bool soulbound, std::uint32_t quality)
 {
-    return vendorUsage || (auctionUsage && (!botAuctionsOn || bagUsedPercent >= 95));
+    return bindOnEquip && !soulbound && quality >= 3 && quality <= 5;
+}
+
+// 3.4 (final 8): a green piece bound when equipped, not bound yet. The house or the enchanter first, a vendor only to
+// make room: a bag refresh keeps it (RefreshKeepsBoe), the house lists it before the rest of the loot (ListingPass),
+// and at a vendor with full bags it goes last, only as many as needed (GreenBoeToVendor).
+inline bool GreenBoe(bool bindOnEquip, bool soulbound, std::uint32_t quality)
+{
+    return bindOnEquip && !soulbound && quality == 2;
+}
+
+// 3.4 final 8 (Gut Ripper): a worn bind-on-equip rare or epic, bound now, gives way to a bought piece of a lower
+// quality only for a clear gain (LqeReplaceMinGainPercent of the worn piece's score): the house no longer sells a bot
+// a marginal green for the epic it just put on. Anything else as before (any gain).
+constexpr float LqeReplaceMinGainPercent = 15.0f;
+inline bool WornBoeGuarded(bool wornBindOnEquip, bool wornSoulbound, std::uint32_t wornQuality,
+                           std::uint32_t candidateQuality)
+{
+    return wornBindOnEquip && wornSoulbound && wornQuality >= 3 && wornQuality <= 5 && candidateQuality < wornQuality;
+}
+
+inline bool BuyReplacesWorn(bool guarded, float gainPercent)
+{
+    return !guarded || gainPercent >= LqeReplaceMinGainPercent;
+}
+
+// What a bag refresh (PlayerbotFactory) never destroys: the protected pieces and the green ones.
+inline bool RefreshKeepsBoe(bool bindOnEquip, bool soulbound, std::uint32_t quality)
+{
+    return ProtectedBoe(bindOnEquip, soulbound, quality) || GreenBoe(bindOnEquip, soulbound, quality);
+}
+
+// The order of a listing turn: 0 the protected pieces (their own places), 1 the green ones, 2 the rest (1 and 2 share
+// the turn's places, the green ones first).
+constexpr std::uint32_t ListingPasses = 3;
+inline std::uint32_t ListingPass(bool protectedBoe, bool greenBoe)
+{
+    return protectedBoe ? 0 : greenBoe ? 1 : 2;
+}
+
+// How many green pieces a vendor stop with full bags sells, after the rest of what it sells: the fewest that bring
+// the bags under 95 % (as the "bag space" value counts: used * 100 / total), none if the rest already does.
+inline std::uint32_t GreenBoeToVendor(std::uint32_t used, std::uint32_t total, std::uint32_t othersSold,
+                                      std::uint32_t greens)
+{
+    if (!total || !greens)
+        return 0;
+    std::uint32_t const after = used > othersSold ? used - othersSold : 0;
+    std::uint32_t const below = (95 * total + 99) / 100;  // the bags are under 95 % with fewer used slots than this
+    if (after < below)
+        return 0;
+    return std::min(greens, after - below + 1);
+}
+
+// A bot's listing turn: its protected bind-on-equip pieces first, up to ProtectedListPerTurn of them on top of the
+// turn's places (MaxItems from afar, ListPerVisit at an auctioneer); then the rest, within those places.
+constexpr std::uint32_t ProtectedListPerTurn = 4;
+inline bool TakesListingPlace(bool protectedBoe, std::uint32_t protectedTaken, std::uint32_t othersTaken,
+                              std::uint32_t places)
+{
+    return protectedBoe ? protectedTaken < ProtectedListPerTurn : othersTaken < places;
+}
+
+inline bool SellsAtVendor(bool vendorUsage, bool auctionUsage, bool botAuctionsOn, std::uint32_t bagUsedPercent,
+                          std::uint32_t quality = 0, bool protectedBoe = false)
+{
+    if (protectedBoe && botAuctionsOn)
+        return false;
+    if (vendorUsage)
+        return true;
+    if (!auctionUsage)
+        return false;
+    if (!botAuctionsOn)
+        return true;
+    return bagUsedPercent >= 95 && quality < 3;  // 3 = rare
 }
 
 // Ammunition is of no use on CoA: projectiles (item class 6) and quivers or ammo pouches (item class 11) are never
@@ -813,9 +893,30 @@ inline bool GuildMayBuy(std::uint32_t listings, std::uint32_t boughtOfItem, std:
     return std::uint64_t(boughtOfItem + 1) * 100 <= std::uint64_t(listings + boughtOfItem) * maxSharePercent;
 }
 
+// canSell: the vendor would really take something (the same test as the sale: SellsAtVendor and the artisan's stock),
+// never the pieces it refuses, such as the auction loot under 95 % of bags or a protected bind-on-equip piece.
 inline bool WantsVendor(bool rpgSellOn, std::uint32_t bagUsedPercent, std::uint32_t thresholdPercent, bool canSell)
 {
     return rpgSellOn && bagUsedPercent >= thresholdPercent && canSell;
+}
+
+// 3.4 fix: a stop at a vendor that sold nothing (its bags full of what the house takes) holds the next one off for
+// EmptyVendorWaitSeconds, so the bot no longer walks back to the vendor at each idle turn. emptyAt 0: no such stop.
+constexpr std::uint32_t EmptyVendorWaitSeconds = 30 * 60;
+inline bool VendorVisitWaits(std::uint32_t emptyAt, std::uint32_t now, std::uint32_t waitSeconds)
+{
+    return emptyAt && now >= emptyAt && now - emptyAt < waitSeconds;
+}
+
+// 3.4 fix: an auctioneer visit refused because the visit queue is full is tried again after QueueFullRetrySeconds,
+// not at the next idle turn: the stamp to keep as the last visit so that "now < last + cooldown" holds that long.
+constexpr std::uint32_t QueueFullRetrySeconds = 5 * 60;
+inline std::uint32_t QueueFullVisitStamp(std::uint32_t now, std::uint32_t cooldownSeconds, std::uint32_t retrySeconds)
+{
+    if (cooldownSeconds <= retrySeconds)
+        return now;
+    std::uint32_t const back = cooldownSeconds - retrySeconds;
+    return now > back ? now - back : 1;  // never 0: 0 is "no visit yet"
 }
 
 // Asking price of a bot's listing: reference x (0.85 .. 1.05 with patience) x count.
@@ -1013,6 +1114,59 @@ inline bool RareRecipeReachable(std::uint32_t skillValue, std::uint32_t required
 {
     return skillValue && skillValue >= requiredRank && botLevel >= productLevel;
 }
+
+// 3.4.1: a player's gift through the trade window. A random bot lets a player who is neither its master nor in its
+// group open the window only with bot trading on, out of combat, outside instances (battleground, arena, dungeon,
+// raid), and at most once per GiftGapSeconds for that player (GiftPace).
+constexpr std::uint32_t GiftGapSeconds = 10;
+inline bool GiftWindowOpens(bool randomBot, bool tradingOn, bool inCombat, bool inInstance)
+{
+    return randomBot && tradingOn && !inCombat && !inInstance;
+}
+
+// It accepts that trade only when it gives nothing (no item in any slot, not a copper) and gets something: the player
+// gives, gets nothing back, so a gift can neither empty a bot nor touch the player's self-found.
+inline bool GiftTradeAccepted(std::uint32_t botItems, std::uint64_t botCopper, std::uint32_t giftItems,
+                              std::uint64_t giftCopper)
+{
+    return !botItems && !botCopper && (giftItems || giftCopper);
+}
+
+// 3.4.2: a trade window's status reaches the bot at its next update, outside the engine's queue (in the queue the
+// "accept trade" action lost its turn to higher actions and expired: a random bot never opened a stranger's window,
+// the player stayed "already trading"). At most TradeStatusQueue statuses wait at once.
+constexpr std::uint32_t TradeStatusQueue = 16;
+inline bool TradeStatusQueued(std::uint32_t waiting)
+{
+    return waiting < TradeStatusQueue;
+}
+
+// The trace of one status (events.jsonl, kind "trade"): its number (1 begin, 4 accept, 3 cancelled...) and whether
+// "accept trade" did something with it.
+//   status=1 action=ok
+inline std::string TradeTraceText(std::uint32_t status, bool done)
+{
+    return "status=" + std::to_string(status) + (done ? " action=ok" : " action=no");
+}
+
+// The pace by player: Take is true (and stamps now) when the player's last gift window is GiftGapSeconds old or more.
+class GiftPace
+{
+public:
+    bool Take(std::uint64_t player, std::uint32_t now, std::uint32_t gapSeconds = GiftGapSeconds)
+    {
+        auto const found = last.find(player);
+        if (found != last.end() && !PaceAllows(found->second, now, gapSeconds))
+            return false;
+        if (last.size() >= 4096)
+            last.clear();
+        last[player] = now ? now : 1;
+        return true;
+    }
+
+private:
+    std::map<std::uint64_t, std::uint32_t> last;
+};
 
 } // namespace CoaEconomyRules
 
