@@ -991,7 +991,7 @@ AiPlayerbot.EndFishingWithMaster = 30.0
 #
 
 # Enable/Disable randomly generated password for randombot accounts
-AiPlayerbot.RandomBotRandomPassword = 0
+AiPlayerbot.RandomBotRandomPassword = 1
 
 # Minimum and maximum levels for randombots
 AiPlayerbot.RandomBotMinLevel = 1
@@ -3365,6 +3365,18 @@ AiPlayerbot.CoaWorld.Population.TopKeepPct = 10
 AiPlayerbot.CoaWorld.Population.SwapPerMinute = 5
 AiPlayerbot.CoaWorld.Population.CheckMinutes = 5
 
+#    AiPlayerbot.CoaWorld.QuestTriggers.Enable
+#        Description: A quest objective given by walking into an area trigger (an exploration, or a kill credit
+#                     given by the trigger's script) sends the bot to the trigger's own place instead of the
+#                     quest's POI, which only shows the area: bots stood in the area, never entered the trigger and
+#                     dropped the quest. Only a trigger on the bot's map, in its zone and within 1500 yards; no
+#                     teleporter, no instance. Needs AiPlayerbot.CoaLive.QuestAreaTriggers = 1, which fires the
+#                     trigger once the bot is inside. A trigger that gives nothing ends as a POI does.
+#        Default:     1 - on
+#                     0 - off
+
+AiPlayerbot.CoaWorld.QuestTriggers.Enable = 1
+
 #    AiPlayerbot.CoaWorld.Events.Enable
 #        Description: events.jsonl for the SquidBots dashboard: one line per invasion, gold rush, server first,
 #                     guild ding or drop, and bot found stuck or sent home. Written by a thread of its own in
@@ -4619,6 +4631,22 @@ AiPlayerbot.CoaLive.LootNeedRecipe = 1
 #                     Nothing changes in what the bots take or hand in.
 #        Default:     1 (enabled)
 AiPlayerbot.CoaLive.QuestFollowNotice = 1
+
+#    AiPlayerbot.CoaLive.QuestAreaTriggers
+#        Description: A random bot that walks into the area trigger of a quest it has fires it, as a player's client
+#                     does: an exploration objective, or a SmartAI credit ("The Carrion Road", "A Promising Path").
+#                     Once per trigger while the quest is open; the server checks the distance again. Never a
+#                     teleporter, never a bot whose master is a real player (it gets its master's triggers already).
+#        Default:     1 (enabled)
+AiPlayerbot.CoaLive.QuestAreaTriggers = 1
+
+#    AiPlayerbot.CoaLive.PetRevive
+#        Description: A bot (random bot or alt) whose pet is dead casts the spell it knows that raises it, such as a
+#                     Houndmaster's Call From The Shadows (Houndmaster's Whistle is refused while the hound is dead).
+#                     Out of a fight, or in one while nothing hits the bot; never mounted or while casting; 10 s
+#                     between tries, a 10 min pause after three. Hunters keep their own Revive Pet.
+#        Default:     1 (enabled)
+AiPlayerbot.CoaLive.PetRevive = 1
 
 #    AiPlayerbot.CoaLive.InviteFinderLevel
 #        Description: A random bot you invite by hand that would keep your group out of the Dungeon Finder (under
@@ -6672,6 +6700,43 @@ AiPlayerbot.CoaEconomy.Professions.KeepOnHigherCap = 0
 #    MinQuality  The lowest quality followed: 3 = rares and epics (default), 4 = epics only, 5 = legendaries only (3-5).
 AiPlayerbot.CoaEconomy.ItemTrail.Enable = 1
 AiPlayerbot.CoaEconomy.ItemTrail.MinQuality = 3
+
+# Bot upkeep (3.4.6, on by default). The module repairs random bots for free (death, maintenance, refresh,
+# new gear, meeting stone). With Paid = 1 a random bot pays for it as at a vendor, but only from FreeBelowLevel on and
+# only when it keeps at least its level x ReserveCopperPerLevel copper afterwards; otherwise the repair stays free, so
+# a bot is never left broke by it. A player's own bots never pay. Read again on reload.
+#    Paid                   1 = random bots pay (default), 0 = free as before 3.4.6.
+#    FreeBelowLevel         Below this level the repair is always free (default 20).
+#    ReserveCopperPerLevel  Copper per level the bot must keep after paying (default 1000 = 10 silver).
+AiPlayerbot.CoaEconomy.BotRepairs.Paid = 1
+AiPlayerbot.CoaEconomy.BotRepairs.FreeBelowLevel = 20
+AiPlayerbot.CoaEconomy.BotRepairs.ReserveCopperPerLevel = 1000
+
+# Factory consumables (3.4.6): the share (%) of the ammunition, potions, food, oils and reagents the factory
+# gives a random bot at each refresh (at least 1 when something is given). A player's own bots always get all of it.
+#    Percent  0-100; 50 = half (default), 100 = all, as before 3.4.6.
+AiPlayerbot.CoaEconomy.FactoryConsumables.Percent = 50
+
+# Vendor sales (3.4.6; off by default): the share (%) of the price a vendor pays a random bot for a weapon or
+# an armor of uncommon quality or better. Grey items, trade goods and consumables are paid in full. A player's own
+# bots are paid in full.
+#    EquipmentPercent  0-100; 100 = in full, as before (default).
+AiPlayerbot.CoaEconomy.VendorSales.EquipmentPercent = 100
+
+# Luxury mounts (3.4.6). At its refresh, a random bot from MinLevel on that holds more than
+# ReserveCopper + its level x ReserveCopperPerLevel buys the dearest ground mount it does not know, priced at most
+# SurplusPercent of what it holds above that reserve, from a vendor of Kalimdor or the Eastern Kingdoms that is not
+# hostile to it (sold for gold, no reputation asked). It rides that mount from then on. A player's own bots never buy.
+#    Enable                 1 = on (default), 0 = off.
+#    MinLevel               Default 40.
+#    ReserveCopper          Default 500000 (50 gold).
+#    ReserveCopperPerLevel  Default 10000 (1 gold).
+#    SurplusPercent         Default 50.
+AiPlayerbot.CoaEconomy.LuxuryMounts.Enable = 1
+AiPlayerbot.CoaEconomy.LuxuryMounts.MinLevel = 40
+AiPlayerbot.CoaEconomy.LuxuryMounts.ReserveCopper = 500000
+AiPlayerbot.CoaEconomy.LuxuryMounts.ReserveCopperPerLevel = 10000
+AiPlayerbot.CoaEconomy.LuxuryMounts.SurplusPercent = 50
 
 ###################################################################################################
 #  CoA Combat — owned by the CoA Combat session

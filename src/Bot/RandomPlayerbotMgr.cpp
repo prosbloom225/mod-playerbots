@@ -5,6 +5,7 @@
  */
 
 #include "CoaPopulationRules.h"
+#include "CoaBotUpkeep.h"
 #include "CoaFarMapRules.h"
 #include "CoaLevelupTeleportRules.h"
 #include "Config.h"
@@ -3424,7 +3425,7 @@ void RandomPlayerbotMgr::Refresh(Player* bot)
 
     botAI->Reset();
 
-    bot->DurabilityRepairAll(false, 1.0f, false);
+    CoaEconomy::Upkeep::Repair(bot);  // CoA Economy 3.4.6: paid with BotRepairs.Paid
     bot->SetFullHealth();
     // --- CoA World (CoA Monde session) ---
     // A High Risk / War Mode bot keeps PvP on after its revive (Discord: High Risk aura, no PvP flag).
@@ -3448,6 +3449,7 @@ void RandomPlayerbotMgr::Refresh(Player* bot)
     // --- CoA Economy --- (the return-to-town pocket money, scaled as the starting gold)
     bot->SetMoney(money + CoaEconomyRules::ScaleBotGold(uint32(500 * sqrt(urand(1, bot->GetLevel() * 5))),
                                                         CoaBotStartGoldPercent()));
+    CoaEconomy::Upkeep::LuxuryMount(bot);  // 3.4.6: a rich bot buys a vendor mount (LuxuryMounts.Enable)
     // --- end CoA Economy ---
 
     if (bot->GetGroup())
@@ -4354,7 +4356,7 @@ void RandomPlayerbotMgr::CoaUpdateGear(Player* bot)
     factory.InitAmmo();
     if (bot->GetLevel() >= sPlayerbotAIConfig.minEnchantingBotLevel)
         factory.ApplyEnchantAndGemsNew();
-    bot->DurabilityRepairAll(false, 1.0f, false);
+    CoaEconomy::Upkeep::Repair(bot);  // CoA Economy 3.4.6: paid with BotRepairs.Paid
     LOG_INFO("playerbots", "coa gear: {} {} gear, item level limit {}{}, {} ms", bot->GetName(), pvp ? "PvP" : "PvE",
              itemLevel, master ? " (grouped)" : "", GetMSTimeDiffToNow(startedAt));
 }

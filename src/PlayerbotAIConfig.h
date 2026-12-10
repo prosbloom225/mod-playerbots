@@ -793,6 +793,8 @@ public:
     uint32 coaMindChannelPlayerSeconds = 20;  // AiPlayerbot.CoaMind.ChannelPlayerSeconds: per player
     uint32 coaMindChannelBotSeconds = 60;   // AiPlayerbot.CoaMind.ChannelBotSeconds: per bot
     bool coaLiveQuestFollowNotice = true;  // AiPlayerbot.CoaLive.QuestFollowNotice: a group bot says why it skips a quest (3.3.2)
+    bool coaLiveQuestAreaTriggers = true;  // AiPlayerbot.CoaLive.QuestAreaTriggers: a random bot fires its quest's area trigger
+    bool coaLivePetRevive = true;          // AiPlayerbot.CoaLive.PetRevive: a bot raises its dead pet (Call From The Shadows)
     // ---- end of CoA Live ----
 
     // ---- CoA World (LoadCoaWorldConfig, CoaWorldConfig.cpp) ----
@@ -808,6 +810,20 @@ public:
     // New rpg bots sell at vendors (Economy/Rpg/CoaRpgTrade): on/off, and the bag fill (%) that sends them there.
     bool coaEconomyRpgSellEnable = false;
     uint32 coaEconomyRpgSellBagPercent = 70;
+    // 3.4.6 (Economy/Upkeep): random bots pay for the module's repairs (with a safety net), and the share
+    // of consumables the factory gives them (100 = all).
+    bool coaEconomyBotRepairsPaid = true;
+    uint32 coaEconomyBotRepairsFreeBelowLevel = 20;
+    uint32 coaEconomyBotRepairsReservePerLevel = 1000;
+    uint32 coaEconomyFactoryConsumablePercent = 50;
+    // 3.4.6 (Economy/Upkeep): what a vendor pays a random bot for its equipment (100 = all), and the
+    // luxury mounts rich random bots buy.
+    uint32 coaEconomyVendorEquipmentPercent = 100;
+    bool coaEconomyLuxuryMountsEnable = false;
+    uint32 coaEconomyLuxuryMountsMinLevel = 40;
+    uint32 coaEconomyLuxuryMountsReserveCopper = 500000;
+    uint32 coaEconomyLuxuryMountsReservePerLevel = 10000;
+    uint32 coaEconomyLuxuryMountsSurplusPercent = 50;
     // ---- end of CoA Economy ----
 
     // ---- CoA Combat (LoadCoaCombatConfig, CoaCombatConfig.cpp) ----

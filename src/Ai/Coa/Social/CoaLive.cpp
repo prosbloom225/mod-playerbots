@@ -8,6 +8,8 @@
 #include "CoaBotMute.h"
 #include "CoaFishingGear.h"
 #include "CoaQuickAsk.h"
+#include "CoaPetRevive.h"
+#include "CoaQuestTriggers.h"
 
 #include "CoaSafeMove.h"
 #include "AuctionHouseMgr.h"
@@ -2766,6 +2768,7 @@ public:
             std::lock_guard<std::mutex> guard(liveLock);
             fishingUntil.erase(player->GetGUID().GetRawValue());  // a bot gone is no longer at the water
         }
+        CoaPetRevive::Forget(player->GetGUID().GetCounter());  // its pet tries (PetRevive)
         {
             std::lock_guard<std::mutex> guard(joinedLock);  // a bot's logout runs on its map thread
             tradeJoined.erase(player->GetGUID().GetRawValue());
@@ -3297,6 +3300,8 @@ void OnBotUpdate(Player* bot, PlayerbotAI* botAI, uint32 diff)
             bot->SetSheath(SheathState(wanted));
     }
     CoaQuickAsk::Tick(bot, botAI);  // "heal please", "cc please", "taunt please" of its group
+    CoaQuestTriggers::Tick(bot, botAI, diff);  // the area trigger of a quest it walks into (QuestAreaTriggers)
+    CoaPetRevive::Tick(bot, botAI, diff);  // its dead pet raised (PetRevive)
     if (!Enabled() && !ImmersionEnabled() && !sPlayerbotAIConfig.coaLiveCleanWorldEnable)
         return;
     // About every SCAN_MS per bot, spread over the bots, with no state: the bot's turn comes when the clock,

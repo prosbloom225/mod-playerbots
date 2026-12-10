@@ -20,6 +20,23 @@ void PlayerbotAIConfig::LoadCoaEconomyConfig()
     coaEconomyRpgSellEnable = CoaEconomy::Conf::Get<bool>("AiPlayerbot.CoaEconomy.RpgSell.Enable", true);
     coaEconomyRpgSellBagPercent =
         std::min<uint32>(100, CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.RpgSell.BagPercent", 70));
+    coaEconomyBotRepairsPaid = CoaEconomy::Conf::Get<bool>("AiPlayerbot.CoaEconomy.BotRepairs.Paid", true);
+    coaEconomyBotRepairsFreeBelowLevel =
+        CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.BotRepairs.FreeBelowLevel", 20);
+    coaEconomyBotRepairsReservePerLevel =
+        CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.BotRepairs.ReserveCopperPerLevel", 1000);
+    coaEconomyFactoryConsumablePercent =
+        std::min<uint32>(100, CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.FactoryConsumables.Percent", 50));
+    coaEconomyVendorEquipmentPercent =
+        std::min<uint32>(100, CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.VendorSales.EquipmentPercent", 100));
+    coaEconomyLuxuryMountsEnable = CoaEconomy::Conf::Get<bool>("AiPlayerbot.CoaEconomy.LuxuryMounts.Enable", true);
+    coaEconomyLuxuryMountsMinLevel = CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.LuxuryMounts.MinLevel", 40);
+    coaEconomyLuxuryMountsReserveCopper =
+        CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.LuxuryMounts.ReserveCopper", 500000);
+    coaEconomyLuxuryMountsReservePerLevel =
+        CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.LuxuryMounts.ReserveCopperPerLevel", 10000);
+    coaEconomyLuxuryMountsSurplusPercent = std::min<uint32>(
+        100, CoaEconomy::Conf::Get<uint32>("AiPlayerbot.CoaEconomy.LuxuryMounts.SurplusPercent", 50));
 }
 
 namespace
