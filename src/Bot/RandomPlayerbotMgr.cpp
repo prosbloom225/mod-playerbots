@@ -1869,16 +1869,21 @@ void RandomPlayerbotMgr::CheckLfgQueue()
 
 bool RandomPlayerbotMgr::IsNearLfgPlayerLevels(TeamId team, uint32 dungeonId, uint32 level)
 {
+    return NearLfgPlayerLevels(team, dungeonId, level).value_or(true);
+}
+
+std::optional<bool> RandomPlayerbotMgr::NearLfgPlayerLevels(TeamId team, uint32 dungeonId, uint32 level)
+{
     // Seen: bots of level 18-19 joined a player of 13 in Ragefire Chasm through the random dungeon.
     // CoA World: within 2 levels of the players for their first two minutes of waiting, then within 5.
     std::lock_guard<std::mutex> lock(lfgPlayerLevelsLock);
     auto const teamLevels = lfgPlayerLevels.find(team);
     if (teamLevels == lfgPlayerLevels.end())
-        return true;
+        return std::nullopt;
 
     auto const levels = teamLevels->second.find(dungeonId);
     if (levels == teamLevels->second.end())
-        return true;
+        return std::nullopt;
 
     time_t waited = CoaWorldLfgLevelRules::WIDE_AFTER_SECONDS;
     if (auto const teamWaited = lfgPlayerWaited.find(team); teamWaited != lfgPlayerWaited.end())
@@ -4829,8 +4834,10 @@ void RandomPlayerbotMgr::PrintStats()
                  rpgStatusCount[RPG_GO_CITY], botsInCity);
 
         LOG_INFO("playerbots", "Bots total quests:");
-        LOG_INFO("playerbots", "    Accepted: {}, Rewarded: {}, Dropped: {}", rpgStasticTotal.questAccepted,
-                 rpgStasticTotal.questRewarded, rpgStasticTotal.questDropped);
+        // CoA World: Abandoned (the new RPG's own) and SetAside (QuestNoProgressSeconds) are counted for the bench.
+        LOG_INFO("playerbots", "    Accepted: {}, Rewarded: {}, Dropped: {}, Abandoned: {}, SetAside: {}",
+                 rpgStasticTotal.questAccepted, rpgStasticTotal.questRewarded, rpgStasticTotal.questDropped,
+                 rpgStasticTotal.questAbandoned, rpgStasticTotal.questSetAside);
     }
 
     LOG_INFO("playerbots", "Bots engine:", dead);

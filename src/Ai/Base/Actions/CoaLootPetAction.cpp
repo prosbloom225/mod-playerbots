@@ -9,6 +9,7 @@
 #include "CoaCompanionLootCompat.h"
 #include "CoaAltAddon.h"
 #include "CoaLootCompanionRules.h"
+#include "CoaMissionMgr.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "Event.h"
@@ -304,6 +305,8 @@ bool CoaLeavesCorpseToCompanion(Player* bot, Creature* corpse, bool skinning)
         return false;
     Creature* companion = OwnedCritter(bot);
     if (!companion || !companion->IsInMap(corpse))
+        return false;
+    if (!CoaCompanionMayTakeCorpses(true, sCoaMissionMgr.IsOnMission(bot)))
         return false;
     bool const loots = skinning ? CoaCompanionLoot::CompanionSkins(bot)
                                 : CoaCompanionLoot::CompanionLoots(bot);

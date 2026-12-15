@@ -1,5 +1,35 @@
 # CoA Bots — changelog
 
+## v3.5.1 (15 December 2026)
+
+- **Latest CoA core**: the 90 pull requests merged into the public CoA core since 3.5.0, up to 14 December 2026, among them action bar spells that stay on the bar.
+- **Flameweaving Pyromancers shield their allies**: a Flameweaving Pyromancer bot puts Inferno Barrier on the group member taking damage, the tank most of the time, and sends Phoenix Dive to the member in danger, instead of keeping the shield on itself. Reported by a player.
+- **Bots enter a dungeon with room in their bags**: a random bot entering a dungeon sells its grey items from afar, so it has room to loot. Quest items and bags that hold something stay; your own bots' bags are never touched. Option `AiPlayerbot.CoaLive.DungeonSellGrey` (on by default). Reported by a player.
+- **PvE Mode bots leave players alone**: in the open world, a bot in PvE Mode no longer picks a player it is not allowed to attack. It goes on to a creature instead of trying the same target again. Enemy towns, free-for-all areas, duels, battlegrounds and arenas keep their own rules.
+- **Fewer path searches to a corpse or an ore vein out of reach** (already in the 3.5.0 server, described here for the first time): a healer walking to a body, or a gatherer to an ore vein, searches the path at most every 2 seconds and not again while it walks there; a body no path leads to is left for 20 seconds, a vein with no path to it is skipped.
+
+## v3.5.0 (13 December 2026)
+
+- **CoA Live**: night LFG lines now give the speaker's own level and class.
+- **Gathering missions**: an alt on a gathering mission takes all the loot, and a cloth order may send it to zones far below its level.
+- **Loot companion**: the mission rule is now a tested rule.
+- **Quests**: bots hand in and take the Wondrous Wisdomball's dungeon quests.
+- **World**: bots set aside a quest whose place they cannot get nearer to.
+- **Economy**: luxury mounts keep 200 gold at level 60.
+- **Gathering missions**: alts on a mission no longer wait forever without food: they rest up to 2 minutes, then hunt again.
+- **Gathering missions**: mining alts reach ore veins behind a cave wall instead of standing still beside them; they go first to the veins they can see.
+
+## v3.4.7 (December 2026)
+
+- **Follows the core's module database hooks**: the core now lets each module own its database. The bot database
+  opens, stays alive and closes with the server through the renamed hooks, and `.server debug` lists its revision.
+- **Gathering missions**: any skinning knife or mining pick now counts, including The Skin-Peeler 9000; with it alone an alt used to farm cloth instead of skinning.
+- **Gathering missions**: ordering Wool Cloth now sends the alt after cloth, not skinning, and leathers found on no node (Rugged Leather) can be ordered again.
+- **Gathering missions**: an alt on a mission now loots and skins its kills itself instead of leaving them to its loot companion (Lootbot 3000, loot appearances), which fell behind and left corpses full.
+- **Economy**: crafting bots now buy a missing reagent at their faction's auction house first (the cheapest offers up to 125% of its market price, a player's offer before a bot's), from a vendor when one sells it, and make it from nothing only as a last resort, at 150% of its usual price (`AiPlayerbot.CoaEconomy.Artisans.AuctionFirst.Enable`, on by default; set it to 0 to go back).
+- **Bot mail**: a random bot's auction house letter is now deleted once the bot has emptied it, instead of staying 30 days (`AiPlayerbot.CoaEconomy.BotMail.DeleteEmptyAuctionMail`, on by default). Never a player's letter, nor a letter with gold, an item or a cash on delivery.
+- **Bot mail**: after start-up, the empty auction letters already stored for random bots are deleted in the background, one batch every 2 seconds (`AiPlayerbot.CoaEconomy.BotMail.StartupPurge.Enable`, on by default). About 13 minutes for 800 000 letters; the start-up is not longer.
+
 ## v3.4.6 (9 December 2026)
 
 - **Random bots pay for their repairs and get half the factory consumables**: random bots used to be repaired for free

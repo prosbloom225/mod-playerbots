@@ -9,6 +9,7 @@
 #include "AttackAction.h"
 #include "Bag.h"
 #include "CoaMissionMgr.h"
+#include "CoaMissionRestRules.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "Event.h"
@@ -37,23 +38,9 @@ constexpr uint32 MISSION_HIGH_RISK_AURA = 1004019;
 // leaves the map or logs out.
 constexpr uint32 MISSION_WATCH_SPELL = 2096;
 
-// The picks LootObject::IsLootPossible accepts for a mining node.
-bool HasMiningPick(Player* bot)
-{
-    for (uint32 pick : {756u, 778u, 1819u, 1893u, 1959u, 2901u, 9465u, 20723u, 40772u, 40892u, 40893u})
-        if (bot->HasItemCount(pick, 1))
-            return true;
-    return false;
-}
-
-// The knives LootObject::IsLootPossible accepts for a corpse to skin.
-bool HasSkinningKnife(Player* bot)
-{
-    for (uint32 knife : {7005u, 12709u, 19901u, 40772u, 40893u})
-        if (bot->HasItemCount(knife, 1))
-            return true;
-    return false;
-}
+// The picks and knives LootObject::IsLootPossible accepts: any carried item of the tool's category.
+bool HasMiningPick(Player* bot) { return LootObject::HasGatherTool(bot, SKILL_MINING); }
+bool HasSkinningKnife(Player* bot) { return LootObject::HasGatherTool(bot, SKILL_SKINNING); }
 
 bool IsFishingPole(Item* item)
 {
@@ -121,9 +108,6 @@ constexpr uint32 MAX_FAILS = 3;
 constexpr float TELEPORT_MIN_DIST = 400.0f;
 // Nothing gathered for this long, from any spot: the mission ends.
 constexpr uint32 NO_LOOT_END_MS = 20 * MINUTE * IN_MILLISECONDS;
-// Skinning: rest before the next fight below this much health or mana.
-constexpr float REST_HEALTH_PCT = 60.0f;
-constexpr float REST_MANA_PCT = 40.0f;
 // Fishing: casts with no catch before another water; time to reach the shore.
 constexpr uint32 MAX_CASTS = 6;
 constexpr uint32 SHORE_GIVE_UP_MS = 2 * MINUTE * IN_MILLISECONDS;
@@ -318,11 +302,13 @@ bool CoaMissionAction::Start(Player* requester, uint32 minutes, uint32 skillId, 
     std::set<uint32> orderNodes;
     if (orderItem)
     {
+        uint32 const asked = skillId;
         uint32 reqSkill = 0;
         orderNodes = TravelMgr::NodesYielding(orderItem, skillId, reqSkill);
         if (orderNodes.empty())
         {
-            error = "that item does not come from an ore, a herb, a beast to skin, fishing or cloth";
+            error = asked ? "that item does not come from " + CoaMissionMgr::SkillName(asked)
+                          : "that item does not come from an ore, a herb, a beast to skin, fishing or cloth";
             return false;
         }
         if (SkillOf(bot, skillId) && SkillOf(bot, skillId) < reqSkill)
@@ -710,6 +696,37 @@ bool CoaMissionUpdateAction::DoTravel(CoaMission& mission, uint32 now)
     return MoveFarTo(WorldPosition(mission.mapId, mission.x, mission.y, mission.z));
 }
 
+bool CoaMissionUpdateAction::WalkToNode(CoaMission& mission, WorldObject* node, bool seen, uint32 now)
+{
+    // A failed path search leaves no "last movement": a node behind a wall nothing leads to was searched again at
+    // every tick (13/12).
+    uint64 const key = node->GetGUID().GetRawValue();
+    if (bot->isMoving() && nodeWalk.Heading(key))
+        return true;
+    if (!nodeWalk.MayTry(key, now) || IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) ||
+        (!seen && IsDuplicateMove(node->GetPositionX(), node->GetPositionY(), node->GetPositionZ())))
+        return bot->isMoving();
+    // MoveNear takes only points the bot can see: out of sight it walks the path to the node itself.
+    bool const moved = (seen && MoveNear(node, 2.0f)) ||
+                       MoveTo(node->GetMapId(), node->GetPositionX(), node->GetPositionY(), node->GetPositionZ());
+    nodeWalk.Note(key, now, moved, 0);
+    if (moved)
+        return true;
+
+    ObjectGuid const guid = node->GetGUID();
+    if (mission.skippedNodes.size() >= 50)
+        mission.skippedNodes.clear();
+    mission.skippedNodes.insert(guid);
+    LOG_INFO("playerbots.coa", "Mission {}: node {} (entry {}) left, no path to it", bot->GetName(), guid.GetCounter(),
+             guid.GetEntry());
+    AI_VALUE(LootObjectStack*, "available loot")->Remove(guid);
+    if (AI_VALUE(LootObject, "loot target").guid == guid)
+        context->GetValue<LootObject>("loot target")->Set(LootObject());
+    if (mission.node == guid)
+        mission.node.Clear();
+    return false;
+}
+
 bool CoaMissionUpdateAction::DoWork(CoaMission& mission, uint32 now)
 {
     TravelMgr::GatherCell const* cell = mission.cell;
@@ -752,7 +769,14 @@ bool CoaMissionUpdateAction::DoWork(CoaMission& mission, uint32 now)
             AI_VALUE(LootObjectStack*, "available loot")->Remove(busy);
             context->GetValue<LootObject>("loot target")->Set(LootObject());
             mission.node.Clear();
+            return false;
         }
+        // Behind a cave wall the loot strategy never moves: its MoveNear takes only the points the bot can see. The
+        // alt walks the path to the node itself (Redridge cave, still a minute at every node, 12/12).
+        if (!looting && !bot->isMoving())
+            if (WorldObject* wo = target.GetWorldObject(bot);
+                wo && !bot->IsWithinLOSInMap(wo) && bot->GetExactDist(wo) > INTERACTION_DISTANCE - 2.0f)
+                return WalkToNode(mission, wo, false, now);
         return false;
     }
 
@@ -771,6 +795,7 @@ bool CoaMissionUpdateAction::DoWork(CoaMission& mission, uint32 now)
         // The nearest node of the mission's profession in sight.
         GameObject* best = nullptr;
         float bestDist = 0.0f;
+        bool bestSeen = false;
         for (ObjectGuid const& guid : AI_VALUE(GuidVector, "nearest game objects no los"))
         {
             if (!guid.IsGameObject() || mission.skippedNodes.count(guid) ||
@@ -791,10 +816,13 @@ bool CoaMissionUpdateAction::DoWork(CoaMission& mission, uint32 now)
                 continue;
             }
             float const dist = bot->GetExactDist(go);
-            if (!best || dist < bestDist)
+            // A node in sight before one behind a wall: the nearest was often on the other side of the rock.
+            bool const seen = bot->IsWithinLOSInMap(go);
+            if (!best || (seen && !bestSeen) || (seen == bestSeen && dist < bestDist))
             {
                 best = go;
                 bestDist = dist;
+                bestSeen = seen;
             }
         }
 
@@ -820,7 +848,7 @@ bool CoaMissionUpdateAction::DoWork(CoaMission& mission, uint32 now)
             if (bestDist <= sPlayerbotAIConfig.lootDistance)
                 AI_VALUE(LootObjectStack*, "available loot")->Add(best->GetGUID());
             if (bestDist > INTERACTION_DISTANCE - 2.0f)
-                return MoveNear(best, 2.0f);
+                return WalkToNode(mission, best, bestSeen, now);
             return false;
         }
     }
@@ -946,10 +974,23 @@ Unit* CoaMissionUpdateAction::FindPrey(CoaMission const& mission)
 
 bool CoaMissionUpdateAction::Hunt(CoaMission& mission, Unit* prey, uint32 now)
 {
-    // Rested first: the next fight starts with enough health and mana; eating and drinking are the bot's own.
-    if (bot->GetHealthPct() < REST_HEALTH_PCT ||
-        (bot->getPowerType() == POWER_MANA && bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < REST_MANA_PCT))
-        return false;
+    // Rested first: the next fight starts with enough health and mana; eating and drinking are the bot's own. Not
+    // forever: the food strategy of an alt eats under 45 % and drinks under 15 % only, and one with nothing to eat
+    // stood for minutes on its regeneration (CoaMissionRestRules.h).
+    float const manaPct = bot->getPowerType() == POWER_MANA && bot->GetMaxPower(POWER_MANA) ? bot->GetPowerPct(POWER_MANA)
+                                                                                             : -1.0f;
+    bool const eating = bot->HasAuraType(SPELL_AURA_MOD_REGEN) || bot->HasAuraType(SPELL_AURA_MOD_POWER_REGEN);
+    bool const tired = bot->GetHealthPct() < CoaMissionRest::RESTED_HEALTH_PCT ||
+                       (manaPct >= 0.0f && manaPct < CoaMissionRest::RESTED_MANA_PCT);
+    if (!tired)
+        mission.restSinceMs = 0;
+    else
+    {
+        if (!mission.restSinceMs)
+            mission.restSinceMs = now;
+        if (CoaMissionRest::Waits(bot->GetHealthPct(), manaPct, eating, getMSTimeDiff(mission.restSinceMs, now)))
+            return false;
+    }
 
     // A beast it cannot get to fight in two minutes (evading, out of reach) is left for good.
     if (prey->GetGUID() != mission.node)

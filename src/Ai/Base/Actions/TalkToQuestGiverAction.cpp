@@ -6,6 +6,7 @@
 
 #include "TalkToQuestGiverAction.h"
 #include "CoaAutoNextQuest.h"
+#include "CoaQuestMenu.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "CoaAltAddon.h"
@@ -62,6 +63,11 @@ bool TalkToQuestGiverAction::ProcessQuest(Quest const* quest, Object* questGiver
         CoaAltAddon::SendQuestState(botAI, quest);
         return isCompleted;
     }
+
+    // The Wisdomball offers some fifteen dungeon quests at once: the bot whispered each one "Available", twice
+    // (Wisdomball of the player, 12/12). There it speaks only of the quests it hands in.
+    if (status != QUEST_STATUS_COMPLETE && CoaIsWisdomball(questGiver))
+        return isCompleted;
 
     switch (status)
     {
@@ -272,7 +278,10 @@ bool TurnInQueryQuestAction::Execute(Event event)
     pakcet >> guid >> questId;
     Object* object =
         ObjectAccessor::GetObjectByTypeMask(*bot, guid, TYPEMASK_UNIT | TYPEMASK_GAMEOBJECT | TYPEMASK_ITEM);
-    if (!object || (!object->hasQuest(questId) && !object->hasInvolvedQuest(questId)))
+    bool isBall = false;
+    std::vector<uint32> const ballQuests = CoaWisdomballQuests(bot, object, isBall);
+    if (!object || (!object->hasQuest(questId) && !object->hasInvolvedQuest(questId) &&
+                    std::find(ballQuests.begin(), ballQuests.end(), questId) == ballQuests.end()))
     {
         return false;
     }

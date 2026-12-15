@@ -48,6 +48,14 @@ inline float ArriveWithin(float radius) { return std::clamp(radius * 0.6f, 1.0f,
 
 // A trigger farther than this from the bot is not offered (the quest POIs' own limit).
 constexpr float MaxDistance = 1500.0f;
+
+// A walk to a quest's place counts as progress when the bot comes this much nearer than its best so far; with none for
+// AiPlayerbot.CoaWorld.QuestNoProgressSeconds, the quest is set aside.
+constexpr float ProgressYards = 20.0f;
+inline bool CameNearer(float distance, float best) { return distance + ProgressYards < best; }
+// A gap longer than this between two steps of the walk is time spent on something else (a fight, loot, rest), and
+// does not count toward QuestNoProgressSeconds.
+constexpr unsigned WalkGapMs = 5000;
 }  // namespace CoaWorldQuestTravelRules
 
 #endif

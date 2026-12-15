@@ -794,7 +794,9 @@ public:
     uint32 coaMindChannelBotSeconds = 60;   // AiPlayerbot.CoaMind.ChannelBotSeconds: per bot
     bool coaLiveQuestFollowNotice = true;  // AiPlayerbot.CoaLive.QuestFollowNotice: a group bot says why it skips a quest (3.3.2)
     bool coaLiveQuestAreaTriggers = true;  // AiPlayerbot.CoaLive.QuestAreaTriggers: a random bot fires its quest's area trigger
+    bool coaLiveHealerDrinksWithGroup = true;  // AiPlayerbot.CoaLive.HealerDrinksWithGroup: a healer drinks with its group in a dungeon
     bool coaLivePetRevive = true;          // AiPlayerbot.CoaLive.PetRevive: a bot raises its dead pet (Call From The Shadows)
+    bool coaLiveDungeonSellGrey = true;    // AiPlayerbot.CoaLive.DungeonSellGrey: a random bot sells its greys entering a dungeon (3.5.1)
     // ---- end of CoA Live ----
 
     // ---- CoA World (LoadCoaWorldConfig, CoaWorldConfig.cpp) ----
@@ -803,6 +805,10 @@ public:
     bool coaDpsTargetCache = false;
     // AiPlayerbot.CoaWorld.SlowIdleTriggers: out of combat, an unforced bot checks its low-relevance triggers once a second.
     bool coaSlowIdleTriggers = false;
+    // AiPlayerbot.CoaWorld.RpgTargetSearchDistance: the reach of the new RPG's scan for NPCs and objects (yards).
+    float coaRpgTargetSearchDistance = 75.0f;
+    // AiPlayerbot.CoaWorld.SmartScalePercentile: SmartScale reads this percentile of the last ticks (100: the slowest).
+    uint8 coaSmartScalePercentile = 100;
     // ---- end of CoA World ----
 
     // ---- CoA Economy (LoadCoaEconomyConfig, CoaEconomyConfig.cpp) ----

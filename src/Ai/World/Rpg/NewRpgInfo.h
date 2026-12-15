@@ -58,6 +58,9 @@ struct NewRpgInfo
         WorldPosition pos{};
         uint32 lastReachPOI{0};
         float within{0.0f};  // CoA World (QuestTriggers): how near pos the bot walks; 0: 10 yards
+        float travelBest{0.0f};    // CoA World: the nearest the bot came to pos on its walk
+        uint32 travelSince{0};     // CoA World: when it last came nearer; 0: walk not started
+        uint32 travelLastMs{0};    // CoA World: the walk's last step (a longer gap: a fight, not walking)
     };
     // RPG_TRAVEL_FLIGHT
     struct TravelFlight
@@ -143,6 +146,7 @@ struct NewRpgStatistic
     uint32 questAbandoned{0};
     uint32 questRewarded{0};
     uint32 questDropped{0};
+    uint32 questSetAside{0};  // CoA World: quests set aside on a walk without progress (QuestNoProgressSeconds)
     NewRpgStatistic operator+(NewRpgStatistic const& other) const
     {
         NewRpgStatistic result;
@@ -151,6 +155,7 @@ struct NewRpgStatistic
         result.questAbandoned = this->questAbandoned + other.questAbandoned;
         result.questRewarded = this->questRewarded + other.questRewarded;
         result.questDropped = this->questDropped + other.questDropped;
+        result.questSetAside = this->questSetAside + other.questSetAside;
         return result;
     }
     NewRpgStatistic& operator+=(NewRpgStatistic const& other)
@@ -160,6 +165,7 @@ struct NewRpgStatistic
         this->questAbandoned += other.questAbandoned;
         this->questRewarded += other.questRewarded;
         this->questDropped += other.questDropped;
+        this->questSetAside += other.questSetAside;
         return *this;
     }
 };

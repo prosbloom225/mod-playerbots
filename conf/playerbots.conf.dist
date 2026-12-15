@@ -3377,6 +3377,15 @@ AiPlayerbot.CoaWorld.Population.CheckMinutes = 5
 
 AiPlayerbot.CoaWorld.QuestTriggers.Enable = 1
 
+#    AiPlayerbot.CoaWorld.QuestNoProgressSeconds
+#        Description: A bot walking to a quest's place that comes no nearer (20 yards better than its best) for this
+#                     many seconds sets the quest aside, as it does with a POI that gives no progress: a path cut
+#                     short (water, a broken bridge, a cliff) no longer holds it for the whole quest status.
+#        Default:     600
+#                     0 - off
+
+AiPlayerbot.CoaWorld.QuestNoProgressSeconds = 600
+
 #    AiPlayerbot.CoaWorld.Events.Enable
 #        Description: events.jsonl for the SquidBots dashboard: one line per invasion, gold rush, server first,
 #                     guild ding or drop, and bot found stuck or sent home. Written by a thread of its own in
@@ -3428,6 +3437,23 @@ AiPlayerbot.CoaWorld.DpsTargetCache = 0
 #        Default:     1 - on (3.0: the living world is the base)
 
 AiPlayerbot.CoaWorld.SlowIdleTriggers = 1
+
+#    AiPlayerbot.CoaWorld.RpgTargetSearchDistance
+#        Description: How far (yards) the new RPG looks for NPCs and objects to visit. The scan is one of the dearest
+#                     parts of a bot's tick; a shorter reach is cheaper but leaves fewer places to go. Kept between
+#                     30 and 300. Sparse starting areas still look 200 yards.
+#        Default:     75 (3.5 bench: tick -17 %, P99 -28 %, about 7 % fewer quests taken)
+
+AiPlayerbot.CoaWorld.RpgTargetSearchDistance = 75
+
+#    AiPlayerbot.CoaWorld.SmartScalePercentile
+#        Description: SmartScale (AiPlayerbot.botActiveAloneSmartScale) slows lone bots from the world's tick time. It
+#                     read the slowest of the last 500 ticks, so one isolated spike (a save, a map loading) slowed
+#                     them all; a percentile needs the slowness to last (95: 25 slow ticks of the 500). Kept between
+#                     50 and 100.
+#        Default:     100 - the slowest tick, as before
+
+AiPlayerbot.CoaWorld.SmartScalePercentile = 100
 
 #    AiPlayerbot.CoaWorld.AiBudgetMs
 #        Description: Performance. A time budget for the bots' AI per map tick, in milliseconds. Once the bots of a
@@ -4647,6 +4673,20 @@ AiPlayerbot.CoaLive.QuestAreaTriggers = 1
 #                     between tries, a 10 min pause after three. Hunters keep their own Revive Pet.
 #        Default:     1 (enabled)
 AiPlayerbot.CoaLive.PetRevive = 1
+
+#    AiPlayerbot.CoaLive.DungeonSellGrey
+#        Description: A random bot entering a dungeon (Dungeon Finder, a player's group, or on its own) sells its grey
+#                     items from afar: their vendor price is paid to it and they are gone, so it has room to loot there
+#                     instead of saying its bags are full. Quest items, items that start a quest and bags that hold
+#                     something stay. The bags of a real player's own bots (alts) are never touched.
+#        Default:     1 (enabled)
+AiPlayerbot.CoaLive.DungeonSellGrey = 1
+
+#    AiPlayerbot.CoaLive.HealerDrinksWithGroup
+#        Description: In a dungeon, out of a fight, a healer bot (CoA classes included) below 90 % mana drinks while
+#                     a group member within 40 yards drinks or eats, instead of stopping the group alone afterwards.
+#        Default:     1 (enabled)
+AiPlayerbot.CoaLive.HealerDrinksWithGroup = 1
 
 #    AiPlayerbot.CoaLive.InviteFinderLevel
 #        Description: A random bot you invite by hand that would keep your group out of the Dungeon Finder (under
@@ -6730,13 +6770,45 @@ AiPlayerbot.CoaEconomy.VendorSales.EquipmentPercent = 100
 #    Enable                 1 = on (default), 0 = off.
 #    MinLevel               Default 40.
 #    ReserveCopper          Default 500000 (50 gold).
-#    ReserveCopperPerLevel  Default 10000 (1 gold).
+#    ReserveCopperPerLevel  Default 25000 (2.5 gold): 200 gold kept at 60, so a bot that bought a mount can still
+#                           pay for an epic at the auction house (3.4.8; was 10000).
 #    SurplusPercent         Default 50.
 AiPlayerbot.CoaEconomy.LuxuryMounts.Enable = 1
 AiPlayerbot.CoaEconomy.LuxuryMounts.MinLevel = 40
 AiPlayerbot.CoaEconomy.LuxuryMounts.ReserveCopper = 500000
-AiPlayerbot.CoaEconomy.LuxuryMounts.ReserveCopperPerLevel = 10000
+AiPlayerbot.CoaEconomy.LuxuryMounts.ReserveCopperPerLevel = 25000
 AiPlayerbot.CoaEconomy.LuxuryMounts.SurplusPercent = 50
+
+# Artisans buy at the auction house first (3.4.7). An artisan short of a reagent buys it at its
+# faction's auction house: the cheapest offers under MaxPricePercent of the item's market price, never its own, a
+# player's offer before a bot's at the same price. The seller is paid by mail less the house's cut; what the craft does
+# not use of a stack is mailed to the artisan, and a stack that would leave more than MaxStackLeftover is skipped. A
+# reagent sold by a vendor is bought there; one found nowhere is made from nothing at FallbackPricePercent of its usual
+# price (the last resort). The house's offers are read every RefreshSeconds. A craft paid out of a CoD keeps the old way.
+#    Enable                 1 = on (default), 0 = off.
+#    MaxPricePercent        Default 125.
+#    FallbackPricePercent   Default 150.
+#    MaxStackLeftover       Default 20.
+#    RefreshSeconds         Default 60.
+AiPlayerbot.CoaEconomy.Artisans.AuctionFirst.Enable = 1
+AiPlayerbot.CoaEconomy.Artisans.AuctionFirst.MaxPricePercent = 125
+AiPlayerbot.CoaEconomy.Artisans.AuctionFirst.FallbackPricePercent = 150
+AiPlayerbot.CoaEconomy.Artisans.AuctionFirst.MaxStackLeftover = 20
+AiPlayerbot.CoaEconomy.Artisans.AuctionFirst.RefreshSeconds = 60
+
+# Bot mail (3.4.7). A random bot takes the gold and the items of the auction house's mail at the house, but the empty
+# letter stayed until the core dropped it, 30 days later (800 000 letters on one realm, 99 % of them to random bots).
+# Random bots' letters only: never a player's letter, nor an alt-bot's or an addclass bot's, nor a letter with gold,
+# an item or a cash on delivery left in it.
+#    DeleteEmptyAuctionMail  1 = an auction house's letter left with no gold, no item and no cash on delivery is
+#                            deleted once the bot emptied it (default); 0 = kept.
+#    StartupPurge.Enable     1 = after start-up, the random bots' empty auction letters already stored are deleted
+#                            in the background, one batch every 2 seconds, and their number logged (default);
+#                            0 = off. The start-up is not longer; about 13 minutes for 800 000 letters.
+#    StartupPurge.BatchSize  Letters deleted per batch (default 2000; 100-10000).
+AiPlayerbot.CoaEconomy.BotMail.DeleteEmptyAuctionMail = 1
+AiPlayerbot.CoaEconomy.BotMail.StartupPurge.Enable = 1
+AiPlayerbot.CoaEconomy.BotMail.StartupPurge.BatchSize = 2000
 
 ###################################################################################################
 #  CoA Combat — owned by the CoA Combat session

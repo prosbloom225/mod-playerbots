@@ -26,6 +26,8 @@ void AddSC_coa_economy_events(); // Craft/CoaEconomyEvents.cpp
 void AddSC_coa_economy_bot_level_gold(); // Rpg/CoaBotLevelGold.cpp
 void AddSC_coa_economy_chatter(); // Rpg/CoaEconomyChatter.cpp
 void AddSC_coa_economy_highrisk_reward(); // Pvp/CoaHighRiskReward.cpp
+void AddSC_coa_economy_reagent_market(); // Craft/CoaReagentMarket.cpp
+void AddSC_coa_economy_bot_mail(); // Rpg/CoaBotMailPurge.cpp
 
 void AddCoaEconomyScripts()
 {
@@ -48,4 +50,6 @@ void AddCoaEconomyScripts()
     AddSC_coa_economy_bot_level_gold();
     AddSC_coa_economy_chatter();
     AddSC_coa_economy_highrisk_reward();
+    AddSC_coa_economy_reagent_market();
+    AddSC_coa_economy_bot_mail();
 }
