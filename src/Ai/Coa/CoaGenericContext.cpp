@@ -250,6 +250,14 @@ bool CoaTargetHasAuraTrigger::IsActive()
     return target && botAI->HasAura(qualifier, target, false, false, -1, true);
 }
 
+bool CoaBossHasMyAuraTrigger::IsActive()
+{
+    Unit* target = GetTarget();
+    Creature* boss = target ? target->ToCreature() : nullptr;
+    return boss && boss->IsAlive() && boss->IsInCombat() && (boss->IsDungeonBoss() || boss->isWorldBoss()) &&
+           !qualifier.empty() && botAI->HasAura(qualifier, boss, false, true, -1, true);
+}
+
 bool CoaHasNoAuraTrigger::IsActive()
 {
     if (qualifier.empty())
