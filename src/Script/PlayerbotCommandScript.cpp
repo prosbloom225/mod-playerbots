@@ -20,6 +20,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
+#include "CoaBuffCommand.h"
 
 #include <sstream>
 
@@ -51,6 +52,7 @@ public:
 
         static ChatCommandTable playerbotsCommandTable = {
             {"bot", HandlePlayerbotCommand, SEC_PLAYER, Console::No},
+            {"buff", CoaBuff::Handle, SEC_PLAYER, Console::No},
             {"gtask", HandleGuildTaskCommand, SEC_GAMEMASTER, Console::Yes},
             {"pmon", HandlePerfMonCommand, SEC_GAMEMASTER, Console::Yes},
             {"rndbot", HandleRandomPlayerbotCommand, SEC_GAMEMASTER, Console::Yes},
@@ -595,4 +597,34 @@ public:
     }
 };
 
-void AddPlayerbotsCommandscripts() { new playerbots_commandscript(); }
+// Socketless fixtures log both characters in before the scenario starts, so normal alt login cannot attach them.
+class playerbots_fixture_commandscript : public CommandScript
+{
+public:
+    playerbots_fixture_commandscript() : CommandScript("playerbots_fixture_commandscript") {}
+
+    ChatCommandTable GetCommands() const override
+    {
+        return {{"fixturealt", Attach, SEC_ADMINISTRATOR, Console::No}};
+    }
+
+    static bool Attach(ChatHandler* handler)
+    {
+        auto master = handler->GetSession()->GetPlayer();
+        auto alt = handler->getSelectedPlayer();
+        if (!alt || alt == master || !master->GetGroup() || master->GetGroup() != alt->GetGroup() ||
+            master->GetSession()->GetAccountId() != alt->GetSession()->GetAccountId() || !IsSelfBot(alt))
+            return false;
+
+        GET_PLAYERBOT_AI(alt)->SetMaster(master);
+        return true;
+    }
+};
+
+void AddPlayerbotsCommandscripts()
+{
+    new playerbots_commandscript();
+    new CoaBuff::Settings();
+    if (sConfigMgr->GetOption<bool>("CoAGameplayTest.Enable", false, false))
+        new playerbots_fixture_commandscript();
+}

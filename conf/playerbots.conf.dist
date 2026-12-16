@@ -7112,3 +7112,26 @@ AiPlayerbot.CoaMind.LogConversations = 0
 # Read again every minute, without a restart. 0: no legend told and no query.
 # Default: 1
 AiPlayerbot.CoaMind.Legends = 1
+
+# .playerbots buff [check|status|supplies|food|flask]
+# On demand only. Distances are in yards. Blacklist is a comma-separated list of inventory item IDs.
+# check previews the shared plan. supplies compares eligible stock with requests.
+# Random bots can never draw from the controller's bags. Reserve applies per shared item ID.
+# Only transferable single-use items can be shared. Reusable items stay with their owner.
+AiPlayerbot.BuffConsumables.Enabled = 1
+AiPlayerbot.BuffConsumables.AltBotsOnly = 1
+AiPlayerbot.BuffConsumables.UseMasterInventory = 1
+AiPlayerbot.BuffConsumables.PreferMasterInventory = 0
+AiPlayerbot.BuffConsumables.PreferReusable = 1
+AiPlayerbot.BuffConsumables.UseProfessionItems = 1
+AiPlayerbot.BuffConsumables.Blacklist = ""
+AiPlayerbot.BuffConsumables.MinDurationSeconds = 600
+AiPlayerbot.BuffConsumables.MasterReserve = 0
+AiPlayerbot.BuffConsumables.MaxItemsPerBot = 5
+AiPlayerbot.BuffConsumables.MaxDistance = 50
+AiPlayerbot.BuffConsumables.UseFood = 1
+AiPlayerbot.BuffConsumables.UseFeasts = 1
+AiPlayerbot.BuffConsumables.FeastRange = 30
+AiPlayerbot.BuffConsumables.UseFlasks = 1
+AiPlayerbot.BuffConsumables.UseElixirs = 1
+AiPlayerbot.BuffConsumables.UseScrolls = 1
