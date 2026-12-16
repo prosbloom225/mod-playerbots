@@ -279,6 +279,15 @@ public:
     bool IsActive() override;
 };
 
+class CoaBossHasMyAuraTrigger : public Trigger, public Qualified
+{
+public:
+    CoaBossHasMyAuraTrigger(PlayerbotAI* botAI) : Trigger(botAI, "coa boss has my aura") {}
+    std::string const GetTargetName() override { return "current target"; }
+    std::string const getName() override { return "boss has my aura::" + qualifier; }
+    bool IsActive() override;
+};
+
 class CoaHasNoAuraTrigger : public Trigger, public Qualified
 {
 public:
@@ -605,6 +614,7 @@ public:
     {
         creators["has aura"] = &CoaGenericTriggerContext::has_aura;
         creators["target has aura"] = &CoaGenericTriggerContext::target_has_aura;
+        creators["boss has my aura"] = &CoaGenericTriggerContext::boss_has_my_aura;
         creators["no aura"] = &CoaGenericTriggerContext::no_aura;
         creators["aoe has aura"] = &CoaGenericTriggerContext::aoe_has_aura;
         creators["aura stacks"] = &CoaGenericTriggerContext::aura_stacks;
@@ -620,6 +630,7 @@ public:
 private:
     static Trigger* has_aura(PlayerbotAI* botAI) { return new CoaHasAuraTrigger(botAI); }
     static Trigger* target_has_aura(PlayerbotAI* botAI) { return new CoaTargetHasAuraTrigger(botAI); }
+    static Trigger* boss_has_my_aura(PlayerbotAI* botAI) { return new CoaBossHasMyAuraTrigger(botAI); }
     static Trigger* no_aura(PlayerbotAI* botAI) { return new CoaHasNoAuraTrigger(botAI); }
     static Trigger* aoe_has_aura(PlayerbotAI* botAI) { return new CoaAoeHasAuraTrigger(botAI); }
     static Trigger* aura_stacks(PlayerbotAI* botAI) { return new CoaAuraStacksTrigger(botAI); }
