@@ -42,5 +42,13 @@ int main()
     assert(!NeedsSight(calm) && IsRisk(calm, false));
     calm.destDist = 23.0f;
     assert(!IsRisk(calm, true));
+    RetreatHazard const behind{23, 0, 0, 20};
+    assert(behind.Blocks(5, 0, 0));
+    assert(!behind.Blocks(0, 5, 0));
+    assert((RetreatHazard{2.5f, 19.9f, 0, 20}.Blocks(5, 0, 0)));
+    assert((RetreatHazard{18, 0, 0, 20}.Blocks(5, 0, 0)));
+    assert((!RetreatHazard{18, 0, 0, 20}.Blocks(-5, 0, 0)));
+    assert((!RetreatHazard{3, 0, 21, 20}.Blocks(5, 0, 0)));
+    assert(!behind.Blocks(0, 0, 0));
     return 0;
 }
