@@ -20,6 +20,7 @@
 #include "WorldSession.h"
 #include "ObjectAccessor.h"
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -154,10 +155,10 @@ inline float Weight(Player* bot, StatsType stat)
     }
 }
 
-inline float Score(Player* bot, SpellInfo const* aura)
+inline std::optional<float> Score(Player* bot, SpellInfo const* aura)
 {
     if (!aura || !aura->IsPositive() || aura->GetDuration() / 1000 < int64(config.duration))
-        return 0;
+        return std::nullopt;
     float score = 0;
     bool ap = false;
     for (auto const& effect : aura->Effects)
@@ -165,7 +166,7 @@ inline float Score(Player* bot, SpellInfo const* aura)
         if (!effect.Effect)
             continue;
         if (effect.Effect != SPELL_EFFECT_APPLY_AURA)
-            return 0;
+            return std::nullopt;
         StatsType stat;
         switch (effect.ApplyAuraName)
         {
@@ -174,7 +175,7 @@ inline float Score(Player* bot, SpellInfo const* aura)
                 constexpr StatsType stats[] = {STATS_TYPE_STRENGTH, STATS_TYPE_AGILITY, STATS_TYPE_STAMINA,
                                                STATS_TYPE_INTELLECT, STATS_TYPE_SPIRIT};
                 if (uint32(effect.MiscValue) >= std::size(stats))
-                    return 0;
+                    return std::nullopt;
                 stat = stats[effect.MiscValue];
                 break;
             }
@@ -202,13 +203,13 @@ inline float Score(Player* bot, SpellInfo const* aura)
                 else if (effect.MiscValue & (7 << CR_HASTE_MELEE))
                     stat = STATS_TYPE_HASTE;
                 else
-                    return 0;
+                    return std::nullopt;
                 break;
-            default: return 0;
+            default: return std::nullopt;
         }
         int32 amount = effect.CalcValue(bot);
         if (amount < 0)
-            return 0;
+            return std::nullopt;
         score += Weight(bot, stat) * amount;
     }
     return score;
@@ -355,8 +356,13 @@ inline char const* Inspect(Player* bot, Item* item, Choice& c)
     if (!spell || !spell->IsPositive() || spell->IsChanneled() || spell->CalcCastTime(bot) || spell->Speed)
         return "unsafe spell";
     c.aura = Result(bot, c.item, spell);
-    if (!c.aura || !(c.score = Score(bot, c.aura)))
+    auto score = Score(bot, c.aura);
+    if (!score)
         return "no suitable long buff";
+    // Tank gear weights can omit both outcomes of the owner's reusable alchemy flask.
+    if (*score == 0 && !(c.item == North && c.reusable && !c.shared))
+        return "no specialization benefit";
+    c.score = *score;
     c.slots = Slots(c.aura->Id);
     if ((proto->SubClass == ITEM_SUBCLASS_FOOD) != (c.slots == Meal) ||
         (proto->SubClass == ITEM_SUBCLASS_FLASK && c.slots != Both) ||
@@ -409,7 +415,7 @@ inline Choice Feast(Player* bot)
     for (auto go : objects)
     {
         auto aura = sSpellMgr->GetSpellInfo(go->GetEntry() == 192675 ? 57399 : 57294);
-        float score = Score(bot, aura);
+        float score = Score(bot, aura).value_or(0.f);
         if (score > best.score && !Active(bot, aura) && SafePath(bot, go))
             best = {bot->GetGUID(), go->GetGUID(), 0, 0, aura, Meal, false, false, score};
     }

@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "name": "Eternal Bloodmage uses a personal Flask of the North",
+  "contract": "Eternal omits attack and spell power from its gear weights. A trained owner still uses the reusable flask exactly once and keeps the item.",
+  "players": [
+    {"id": "master", "race": 1, "class": 1, "security": 3, "level": 60},
+    {"id": "alt", "race": 1, "class": 20, "level": 60, "security": 3, "account_of": "master"}
+  ],
+  "steps": [
+    {"action": "wait", "ms": 5000},
+    {"action": "group", "actor": "master", "target": "alt"},
+    {"action": "specialization", "actor": "alt", "id": 99},
+    {"action": "command", "actor": "alt", "command": ".playerbots bot self"},
+    {"action": "assert", "actor": "alt", "metric": "system_message_contains", "text": "Enable player botAI", "equals": 1, "within_ms": 3000},
+    {"action": "select", "actor": "master", "target": "alt"},
+    {"action": "command", "actor": "master", "command": ".fixturealt"},
+    {"action": "set_skill", "actor": "alt", "skill": 171, "value": 450, "maximum": 450},
+    {"action": "add_item", "actor": "alt", "item": 47499},
+    {"action": "command", "actor": "master", "command": ".playerbots buff check"},
+    {"action": "assert", "actor": "master", "metric": "system_message_contains", "text": "Flask of the North (reusable)", "equals": 1, "within_ms": 3000},
+    {"action": "command", "actor": "master", "command": ".playerbots buff"},
+    {"action": "assert", "actor": "master", "metric": "system_message_contains", "text": "Buffed 1/1 bots. Personal items 0, shared 0, reusable 1", "equals": 1, "within_ms": 3000},
+    {"action": "wait", "ms": 3000},
+    {"action": "command", "actor": "master", "command": ".playerbots buff status"},
+    {"action": "assert", "actor": "master", "metric": "system_message_contains", "text": " | Flask of the North ", "equals": 1, "within_ms": 3000},
+    {"action": "command", "actor": "master", "command": ".playerbots buff"},
+    {"action": "assert", "actor": "master", "metric": "system_message_contains", "text": "Buffed 0/1 bots. Personal items 0, shared 0, reusable 0", "equals": 1, "within_ms": 3000},
+    {"action": "assert", "actor": "alt", "metric": "item_count", "item": 47499, "equals": 1},
+    {"action": "command", "actor": "alt", "command": ".playerbots bot self"},
+    {"action": "assert", "actor": "alt", "metric": "system_message_contains", "text": "Disable player botAI", "equals": 1, "within_ms": 3000}
+  ],
+  "timeout_ms": 90000
+}
