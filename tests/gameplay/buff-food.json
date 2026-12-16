@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "name": "buff-food",
+  "contract": "Check delayed Well Fed and duplicate command handling in food case.",
+  "players": [
+    {"id": "master", "race": 1, "class": 1, "security": 3, "level": 60},
+    {"id": "alt", "race": 1, "class": 8, "level": 60, "security": 3, "account_of": "master"}
+  ],
+  "steps": [
+    {"action": "wait", "ms": 5000},
+    {"action": "group", "actor": "master", "target": "alt"},
+    {"action": "add_item", "actor": "master", "item": 13512, "count": 3},
+    {"action": "command", "actor": "alt", "command": ".playerbots bot self"},
+    {"action": "assert", "actor": "alt", "metric": "system_message_contains", "text": "Enable player botAI", "equals": 1, "within_ms": 3000},
+    {"action": "select", "actor": "master", "target": "alt"},
+    {"action": "command", "actor": "master", "command": ".fixturealt"},
+    {"action": "add_item", "actor": "alt", "item": 27657, "count": 2},
+    {"action": "command", "actor": "master", "command": ".playerbots buff food"},
+    {"action": "command", "actor": "master", "command": ".playerbots buff food"},
+    {"action": "assert", "actor": "master", "metric": "system_message_contains", "text": "Buff preparation already in progress.", "equals": 1, "within_ms": 3000},
+    {"action": "assert", "actor": "alt", "metric": "aura", "spell": 33263, "equals": 1, "within_ms": 20000},
+    {"action": "wait", "ms": 2000},
+    {"action": "command", "actor": "master", "command": ".playerbots buff food"},
+    {"action": "wait", "ms": 2000},
+    {"action": "assert", "actor": "alt", "metric": "item_count", "item": 27657, "equals": 1},
+    {"action": "command", "actor": "alt", "command": ".playerbots bot self"},
+    {"action": "assert", "actor": "alt", "metric": "system_message_contains", "text": "Disable player botAI", "equals": 1, "within_ms": 3000}
+  ],
+  "timeout_ms": 90000
+}

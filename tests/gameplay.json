@@ -1,0 +1,11 @@
+{
+  "configuration": {
+    "AiPlayerbot.Enabled": true,
+    "AiPlayerbot.BuffConsumables.Enabled": true,
+    "AiPlayerbot.BuffConsumables.UseMasterInventory": true,
+    "AiPlayerbot.BuffConsumables.UseProfessionItems": true,
+    "AiPlayerbot.BuffConsumables.UseFlasks": true,
+    "AiPlayerbot.BuffConsumables.UseFood": true,
+    "AiPlayerbot.BuffConsumables.UseFeasts": true
+  }
+}
