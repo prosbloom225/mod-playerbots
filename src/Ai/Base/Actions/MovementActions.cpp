@@ -1718,12 +1718,42 @@ void MovementAction::ClearIdleState()
     context->GetValue<PositionMap&>("position")->Get()["random"].Reset();
 }
 
-bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
+bool MovementAction::MoveAway(Unit* target, float distance, bool backwards, bool guardRetreat)
 {
     if (!target)
     {
         return false;
     }
+    std::vector<CoaPullGuardSightRule::RetreatHazard> hazards;
+    if (guardRetreat && bot->GetGroup() && sPlayerbotAIConfig.coaBodyPullGuard && !PlayerbotAI::IsTank(bot))
+    {
+        std::list<Unit*> nearby;
+        float const range = bot->GetVisibilityRange();
+        Acore::AnyUnfriendlyUnitInObjectRangeCheck check(bot, bot, range);
+        Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, nearby, check);
+        Cell::VisitObjects(bot, searcher, range);
+        for (Unit* unit : nearby)
+        {
+            Creature* mob = unit->ToCreature();
+            if (!mob || mob == target || mob->IsInCombat() || mob->HasReactState(REACT_PASSIVE) ||
+                !mob->IsHostileTo(bot))
+                continue;
+
+            hazards.push_back({mob->GetPositionX() - bot->GetPositionX(), mob->GetPositionY() - bot->GetPositionY(),
+                               mob->GetPositionZ() - bot->GetPositionZ(), mob->GetAggroRange(bot)});
+        }
+    }
+
+    auto tryStep = [&](float x, float y, float z, bool exact)
+    {
+        for (auto const& hazard : hazards)
+            if (hazard.Blocks(x - bot->GetPositionX(), y - bot->GetPositionY(), z - bot->GetPositionZ()))
+                return false;
+
+        return MoveTo(target->GetMapId(), x, y, z, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT,
+                      false, backwards);
+    };
+
     float init_angle = target->GetAngle(bot);
     for (float delta = 0; delta <= M_PI / 2; delta += M_PI / 8)
     {
@@ -1741,8 +1771,7 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
             dz = bot->GetPositionZ();
             exact = false;
         }
-        if (MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
-                   backwards))
+        if (tryStep(dx, dy, dz, exact))
         {
             return true;
         }
@@ -1764,8 +1793,7 @@ bool MovementAction::MoveAway(Unit* target, float distance, bool backwards)
             dz = bot->GetPositionZ();
             exact = false;
         }
-        if (MoveTo(target->GetMapId(), dx, dy, dz, false, false, true, exact, MovementPriority::MOVEMENT_COMBAT, false,
-                   backwards))
+        if (tryStep(dx, dy, dz, exact))
         {
             return true;
         }
@@ -2020,7 +2048,7 @@ void MovementAction::DoMovePoint(Unit* unit, float x, float y, float z, bool gen
 
 bool FleeAction::Execute(Event /*event*/)
 {
-    return MoveAway(AI_VALUE(Unit*, "current target"), sPlayerbotAIConfig.fleeDistance, true);
+    return MoveAway(AI_VALUE(Unit*, "current target"), sPlayerbotAIConfig.fleeDistance, true, true);
 }
 
 bool FleeAction::isUseful()

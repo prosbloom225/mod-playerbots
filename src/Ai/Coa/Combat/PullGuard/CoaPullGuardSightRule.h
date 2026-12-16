@@ -15,6 +15,26 @@
 // into the pack's sight counts too.
 namespace CoaPullGuardSightRule
 {
+    struct RetreatHazard
+    {
+        float x, y, z; // Creature position relative to the start of the step.
+        float radius;
+
+        bool Blocks(float dx, float dy, float dz) const
+        {
+            float const lengthSq = dx * dx + dy * dy + dz * dz;
+            float const projection = x * dx + y * dy + z * dz;
+            if (projection <= 0 || lengthSq == 0 || radius <= 0)
+                return false;
+
+            float const t = projection < lengthSq ? projection / lengthSq : 1.0f;
+            float const ax = x - t * dx;
+            float const ay = y - t * dy;
+            float const az = z - t * dz;
+            return ax * ax + ay * ay + az * az < radius * radius;
+        }
+    };
+
     struct Pack
     {
         float destDist = 0.0f;     // pack to the move's destination
